@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::model::{Host, Protocol};
 use crate::screens::{empty_state, page_header};
-use crate::ui::{AMBER, BG_CONTENT, BLUE, BORDER, CARD, GREEN, MUTED, RED, TEXT, flat_button, submenu_item};
+use crate::ui::{AMBER, BG_CONTENT, BLUE, BORDER, CARD, GREEN, MUTED, RED, TEXT, submenu_item};
 use eframe::egui::{self, Color32, Frame, Pos2, RichText, Sense, Stroke, Vec2};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -38,6 +38,7 @@ pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const STALE: Duration = Duration::from_secs(30);
 /// CPU readings kept for the little graph: five minutes at `INTERVAL`.
 const HISTORY: usize = 30;
+const GRAPH_H: f32 = 12.0;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Sample {
@@ -322,8 +323,16 @@ impl HostMon {
     }
 }
 
+fn columns_for(width: f32) -> usize {
+    if width >= 900.0 { 2 } else { 1 }
+}
+
+fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(11.5)).corner_radius(6))
+}
+
 fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text.into()).size(12.5).color(MUTED()));
+    ui.label(RichText::new(text.into()).size(12.0).color(MUTED()));
 }
 
 fn level_color(pct: f32, normal: Color32) -> Color32 {
@@ -335,7 +344,7 @@ fn level_color(pct: f32, normal: Color32) -> Color32 {
 }
 
 fn bar(ui: &mut egui::Ui, pct: Option<f32>, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(20.0), 7.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(20.0), 6.0), Sense::hover());
     ui.painter().rect_filled(rect, 4, BORDER());
     if let Some(p) = pct {
         let mut fill = rect;
@@ -346,7 +355,7 @@ fn bar(ui: &mut egui::Ui, pct: Option<f32>, width: f32) {
 
 /// CPU over the last few minutes, always on a 0 to 100 scale.
 fn graph(ui: &mut egui::Ui, values: &VecDeque<f32>) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), GRAPH_H), Sense::hover());
     ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
     let step = rect.width() / (HISTORY - 1) as f32;
     let points: Vec<Pos2> = values
@@ -358,18 +367,23 @@ fn graph(ui: &mut egui::Ui, values: &VecDeque<f32>) {
     ui.painter().line(points, Stroke::new(1.5, BLUE()));
 }
 
-/// One of the three big boxes. `middle` is the bar or graph under the number.
+/// One of the three boxes. `middle` is the bar or graph under the number.
 fn tile(ui: &mut egui::Ui, name: &str, pct: Option<f32>, note: String, middle: impl FnOnce(&mut egui::Ui)) {
-    Frame::new().fill(BG_CONTENT()).corner_radius(8).inner_margin(10).show(ui, |ui| {
+    Frame::new().fill(BG_CONTENT()).corner_radius(8).inner_margin(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        muted(ui, name);
-        let value = pct.map_or("-".into(), |v| format!("{v:.0}%"));
-        ui.label(RichText::new(value).size(24.0).strong().color(pct.map_or(MUTED(), |v| level_color(v, TEXT()))));
-        ui.allocate_ui(Vec2::new(ui.available_width(), 22.0), |ui| {
-            ui.set_min_height(22.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            muted(ui, name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let value = pct.map_or("-".into(), |v| format!("{v:.0}%"));
+                ui.label(RichText::new(value).size(16.0).strong().color(pct.map_or(MUTED(), |v| level_color(v, TEXT()))));
+            });
+        });
+        ui.allocate_ui(Vec2::new(ui.available_width(), GRAPH_H), |ui| {
+            ui.set_min_height(GRAPH_H);
             middle(ui);
         });
-        ui.add(egui::Label::new(RichText::new(note).size(12.0).color(MUTED())).truncate());
+        ui.add(egui::Label::new(RichText::new(note).size(11.0).color(MUTED())).truncate());
     });
 }
 
@@ -377,9 +391,9 @@ fn tile(ui: &mut egui::Ui, name: &str, pct: Option<f32>, note: String, middle: i
 fn summary(ui: &mut egui::Ui, s: Option<&Sample>, cpu: Option<f32>, history: &VecDeque<f32>, rates: &[(String, f32, f32)]) {
     if let Some(s) = s {
         let cores = (s.cores > 0).then(|| format!("{} core", s.cores)).unwrap_or_default();
-        let facts = [s.os.clone(), format!("kernel {}", s.kernel), cores, format!("up {}", fmt_uptime(s.uptime))];
-        muted(ui, facts.into_iter().filter(|f| !f.is_empty() && f != "kernel ").collect::<Vec<_>>().join("  ·  "));
-        ui.add_space(6.0);
+        let facts = [s.os.clone(), s.kernel.clone(), cores, format!("up {}", fmt_uptime(s.uptime))];
+        let facts = facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        ui.add(egui::Label::new(RichText::new(facts).size(11.5).color(MUTED())).truncate());
     }
     let sizes = |used: u64, total: u64| format!("{} of {}", fmt_kb(used), fmt_kb(total));
     let swap = s.filter(|s| s.swap_total_kb > 0).map(|s| s.swap_used_kb as f32 * 100.0 / s.swap_total_kb as f32);
@@ -393,33 +407,30 @@ fn summary(ui: &mut egui::Ui, s: Option<&Sample>, cpu: Option<f32>, history: &Ve
         tile(&mut col[2], "Swap", swap, note, |ui| bar(ui, swap, ui.available_width()));
     });
     let Some(s) = s else { return };
-    ui.add_space(8.0);
     for d in &s.disks {
         ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(Vec2::new(110.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(110.0);
-                ui.add(egui::Label::new(RichText::new(&d.mount).size(12.5)).truncate());
+            ui.allocate_ui_with_layout(Vec2::new(80.0, 14.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(80.0);
+                ui.add(egui::Label::new(RichText::new(&d.mount).size(12.0)).truncate());
             });
-            bar(ui, Some(f32::from(d.pct)), ui.available_width() - 200.0);
+            bar(ui, Some(f32::from(d.pct)), ui.available_width() - 170.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 muted(ui, format!("{} / {}", fmt_kb(d.used_kb), fmt_kb(d.total_kb)));
-                ui.label(RichText::new(format!("{}%", d.pct)).size(12.5).color(level_color(f32::from(d.pct), TEXT())));
+                ui.label(RichText::new(format!("{}%", d.pct)).size(12.0).color(level_color(f32::from(d.pct), TEXT())));
             });
         });
     }
     if s.net.is_empty() {
         return;
     }
-    ui.separator();
     ui.horizontal(|ui| {
         let speed = |v: f32| format!("{}/s", fmt_kb((v / 1024.0) as u64));
         let now = (!rates.is_empty()).then(|| rates.iter().fold((0.0, 0.0), |(a, b), r| (a + r.1, b + r.2)));
-        ui.label(RichText::new(format!("↓ {}", now.map_or("-".into(), |n| speed(n.0)))).size(13.0));
-        ui.add_space(12.0);
-        ui.label(RichText::new(format!("↑ {}", now.map_or("-".into(), |n| speed(n.1)))).size(13.0));
+        ui.label(RichText::new(format!("↓ {}", now.map_or("-".into(), |n| speed(n.0)))).size(12.0));
+        ui.label(RichText::new(format!("↑ {}", now.map_or("-".into(), |n| speed(n.1)))).size(12.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (rx, tx) = traffic(s);
-            muted(ui, format!("Traffic since boot: in {} · out {}", fmt_kb(rx / 1024), fmt_kb(tx / 1024)));
+            muted(ui, format!("since boot ↓ {} ↑ {}", fmt_kb(rx / 1024), fmt_kb(tx / 1024)));
         });
     });
 }
@@ -528,46 +539,55 @@ impl App {
         }
 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let w = ui.available_width().min(760.0) - 30.0;
-            for h in &shown {
-                let Some(m) = self.monitor.get(&h.id) else { continue };
-                let s = m.fresh(now);
-                let (status, color): (&str, Color32) = match (&m.error, s) {
-                    (Some(_), _) => ("offline", RED()),
-                    (None, Some(_)) => ("online", GREEN()),
-                    (None, None) => ("checking…", MUTED()),
-                };
-                Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER())).corner_radius(10).inner_margin(14).show(ui, |ui| {
-                    ui.set_width(w);
-                    ui.horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 5.0, color);
-                        ui.label(RichText::new(h.display_label()).size(15.0).strong());
-                        ui.label(RichText::new(status).size(12.5).color(color));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if flat_button(ui, "Remove").clicked() {
-                                act = Some(Act::Remove(h.id));
-                            }
-                            if flat_button(ui, "Recheck").clicked() {
-                                act = Some(Act::Recheck(h.id));
-                            }
-                            if flat_button(ui, if m.open { "Hide details" } else { "Details" }).clicked() {
-                                act = Some(Act::Details(h.id));
-                            }
+            let n = columns_for(ui.available_width());
+            ui.columns(n, |cols| {
+                for (i, h) in shown.iter().enumerate() {
+                    let ui = &mut cols[i % n];
+                    let Some(m) = self.monitor.get(&h.id) else { continue };
+                    let s = m.fresh(now);
+                    let (status, color): (&str, Color32) = match (&m.error, s) {
+                        (Some(_), _) => ("offline", RED()),
+                        (None, Some(_)) => ("online", GREEN()),
+                        (None, None) => ("checking…", MUTED()),
+                    };
+                    Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER())).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(560.0));
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
+                            // buttons first, so a long host name is cut short instead of pushing them out
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if small_button(ui, "Remove").clicked() {
+                                    act = Some(Act::Remove(h.id));
+                                }
+                                if small_button(ui, "Recheck").clicked() {
+                                    act = Some(Act::Recheck(h.id));
+                                }
+                                if small_button(ui, if m.open { "Hide" } else { "Details" }).clicked() {
+                                    act = Some(Act::Details(h.id));
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(status).size(11.5).color(color));
+                                    ui.add(egui::Label::new(RichText::new(h.display_label()).size(13.5).strong()).truncate());
+                                });
+                            });
                         });
-                    });
-                    if let Some(e) = &m.error {
-                        let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
-                        ui.label(RichText::new(format!("{e}{note}")).size(12.0).color(MUTED()));
-                    } else {
-                        summary(ui, s, s.and(m.cpu), &m.history, &m.rates);
-                        if let (true, Some(s)) = (m.open, s) {
-                            details(ui, h.id, s, &m.rates);
+                        if let Some(e) = &m.error {
+                            let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
+                            ui.label(RichText::new(format!("{e}{note}")).size(11.5).color(MUTED()));
+                        } else {
+                            summary(ui, s, s.and(m.cpu), &m.history, &m.rates);
+                            if let (true, Some(s)) = (m.open, s) {
+                                details(ui, h.id, s, &m.rates);
+                            }
                         }
-                    }
-                });
-                ui.add_space(8.0);
-            }
+                    });
+                    ui.add_space(8.0);
+                }
+            });
         });
 
         match act {
@@ -714,6 +734,11 @@ mod tests {
     #[test]
     fn fuller_means_louder() {
         assert_eq!([level(10.0), level(75.0), level(90.0)], [Level::Normal, Level::High, Level::Critical]);
+    }
+
+    #[test]
+    fn two_columns_only_when_both_fit() {
+        assert_eq!([columns_for(500.0), columns_for(899.0), columns_for(900.0), columns_for(2000.0)], [1, 1, 2, 2]);
     }
 
     #[test]
