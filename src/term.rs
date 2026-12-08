@@ -77,9 +77,34 @@ pub struct Typing {
 /// How long the badge stays after the last keystroke.
 pub const TYPING_SHOWN: Duration = Duration::from_millis(2500);
 
+/// The window title the running program last asked for (OSC 0 / 2), empty when it has none.
+// shortcut: vt100 drops a title that contains `;`, handle `unhandled_osc` if a program needs it
+#[derive(Default)]
+pub struct Title {
+    text: String,
+    /// The title led with a spinner frame: Claude Code turns `◐◑` while working, many other tools use braille.
+    busy: bool,
+}
+
+impl vt100::Callbacks for Title {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let clean: String = String::from_utf8_lossy(title).chars().filter(|c| !c.is_control()).take(80).collect();
+        let clean = clean.trim();
+        // the tab has its own icon, so a leading symbol word (Claude Code's `✳`, a spinner) is dropped
+        self.busy = clean.starts_with(|c| matches!(c, '\u{25d0}'..='\u{25d3}' | '\u{2801}'..='\u{28ff}'));
+        self.text = match clean.split_once(' ') {
+            Some((head, rest)) if head.chars().all(|c| !c.is_ascii() && !c.is_alphanumeric()) => rest.trim_start(),
+            _ => clean,
+        }
+        .to_string();
+    }
+}
+
+pub type Parser = vt100::Parser<Title>;
+
 pub struct PtySession {
     pub spec: SessionSpec,
-    pub parser: Arc<Mutex<vt100::Parser>>,
+    pub parser: Arc<Mutex<Parser>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
@@ -91,6 +116,15 @@ pub struct PtySession {
 }
 
 impl PtySession {
+    pub fn program_title(&self) -> Option<String> {
+        let p = self.parser.lock().ok()?;
+        Some(p.callbacks().text.clone()).filter(|t| !t.is_empty())
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.parser.lock().is_ok_and(|p| p.callbacks().busy)
+    }
+
     pub fn spawn(spec: SessionSpec, ctx: egui::Context, rows: u16, cols: u16) -> Result<Self, String> {
         let rows = rows.max(2);
         let cols = cols.max(10);
@@ -118,10 +152,11 @@ impl PtySession {
         let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
 
         let sb = if spec.scrollback == 0 { 10_000 } else { spec.scrollback };
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+        let parser = Arc::new(Mutex::new(Parser::new_with_callbacks(
             NonZeroU16::new(rows).unwrap(),
             NonZeroU16::new(cols).unwrap(),
             sb,
+            Title::default(),
         )));
         let shared = Arc::new(Shared {
             alive: AtomicBool::new(true),
@@ -1404,5 +1439,33 @@ mod guest_tests {
         assert!(!s.is_guest());
         s.args = vec!["--relay-join".into(), "addr".into()];
         assert!(s.is_guest());
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn a_program_sets_and_clears_the_title() {
+        let n = |v| std::num::NonZeroU16::new(v).unwrap();
+        let mut p = super::Parser::new_with_callbacks(n(24), n(80), 0, Default::default());
+        p.process(b"\x1b]0;Claude Code\x07");
+        assert_eq!(p.callbacks().text, "Claude Code");
+        p.process(b"\x1b]2;  vim\x1b\\");
+        assert_eq!(p.callbacks().text, "vim");
+        p.process("\x1b]0;\u{2733}\u{fe0f} Claude Code\x07".as_bytes());
+        assert_eq!(p.callbacks().text, "Claude Code");
+        assert!(!p.callbacks().busy);
+        p.process("\x1b]0;\u{2802} Fix the bug\x07".as_bytes());
+        assert!(p.callbacks().busy);
+        assert_eq!(p.callbacks().text, "Fix the bug");
+        p.process("\x1b]0;\u{2733} Counting\x07".as_bytes());
+        assert!(!p.callbacks().busy);
+        p.process("\x1b]0;\u{25d1} Counting\x07".as_bytes());
+        assert!(p.callbacks().busy);
+        p.process(b"\x1b]0;~ projects\x07");
+        assert!(!p.callbacks().busy);
+        assert_eq!(p.callbacks().text, "~ projects");
+        p.process(b"\x1b]0;\x07");
+        assert_eq!(p.callbacks().text, "");
     }
 }

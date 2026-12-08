@@ -825,15 +825,23 @@ ui.horizontal(|ui| {
                     }
                     egui::ScrollArea::horizontal().id_salt("tab_scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                let ids: Vec<(u64, String, Color32)> = self
+                                let ids: Vec<(u64, String, Color32, &str)> = self
                         .tabs
                         .iter()
                         .filter(|t| t.pane_of.is_none())
-                        .map(|t| (t.id, t.title.clone(), if t.sess.shared.alive.load(std::sync::atomic::Ordering::Relaxed) { GREEN() } else { RED() }))
+                        .map(|t| {
+                            let alive = t.sess.shared.alive.load(std::sync::atomic::Ordering::Relaxed);
+                            // only a local shell renames its tab; a server's name must stay recognisable
+                            let live = (alive && !t.sess.spec.is_ssh && !t.sess.spec.is_guest()).then(|| t.sess.program_title()).flatten();
+                            // the extra terminal of a split counts too, it has no tab of its own
+                            let busy = alive && (t.sess.is_busy() || self.tabs.iter().any(|o| o.pane_of == Some(t.id) && o.sess.is_busy()));
+                            let glyph = if busy { "icon:busy" } else { crate::ui::session_glyph(alive, t.sess.spec.is_guest(), t.sess.spec.is_ssh) };
+                            (t.id, live.unwrap_or_else(|| t.title.clone()), if alive { GREEN() } else { RED() }, glyph)
+                        })
                         .collect();
-                    for (id, title, dot) in ids {
+                    for (id, title, tint, glyph) in ids {
                         let people = self.people_of(id);
-                        let (c, x, resp) = tab_button_with(ui, &title, self.active == Some(id), true, Some(dot), None, &people);
+                        let (c, x, resp) = tab_button_with(ui, &title, self.active == Some(id), true, Some(tint), Some(glyph), &people);
                         // a tab that has just become the active one scrolls into view
                         if self.active == Some(id) && ui.memory(|m| m.data.get_temp::<Option<u64>>(egui::Id::new("tabs_seen")).flatten()) != Some(id) {
                             resp.scroll_to_me(None);
