@@ -12,6 +12,7 @@ mod lock;
 mod macos_bar;
 mod lucide_data;
 mod model;
+mod monitor;
 mod relay_join;
 mod typing_osc;
 mod welcome;

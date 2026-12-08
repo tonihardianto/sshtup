@@ -19,13 +19,14 @@ pub enum Screen {
     KnownHosts,
     Logs,
     Sftp,
+    Monitor,
     Collaboration,
     Settings,
 }
 
 impl Screen {
     /// The sidebar, in order; Known Hosts starts the "More" part.
-    pub const NAV: [Screen; 8] = [Screen::Hosts, Screen::Keychain, Screen::PortForwarding, Screen::Snippets, Screen::Sftp, Screen::KnownHosts, Screen::Logs, Screen::Collaboration];
+    pub const NAV: [Screen; 9] = [Screen::Hosts, Screen::Keychain, Screen::PortForwarding, Screen::Snippets, Screen::Sftp, Screen::Monitor, Screen::KnownHosts, Screen::Logs, Screen::Collaboration];
     pub fn title(self) -> &'static str {
         match self {
             Screen::Hosts => "Hosts",
@@ -35,6 +36,7 @@ impl Screen {
             Screen::KnownHosts => "Known Hosts",
             Screen::Logs => "Logs",
             Screen::Sftp => "SFTP",
+            Screen::Monitor => "Monitor",
             Screen::Collaboration => "Collaboration",
             Screen::Settings => "Settings",
         }
@@ -48,6 +50,7 @@ impl Screen {
             Screen::KnownHosts => "icon:shield",
             Screen::Logs => "icon:logs",
             Screen::Sftp => "icon:folder",
+            Screen::Monitor => "icon:list",
             Screen::Collaboration => "icon:users",
             Screen::Settings => "icon:settings",
         }
@@ -62,6 +65,7 @@ impl Screen {
             "knownhosts" | "known-hosts" => Screen::KnownHosts,
             "logs" => Screen::Logs,
             "sftp" => Screen::Sftp,
+            "monitor" => Screen::Monitor,
             "collab" | "collaboration" => Screen::Collaboration,
             "settings" => Screen::Settings,
             _ => return None,
@@ -171,6 +175,7 @@ pub struct App {
     /// The host picker is choosing the second terminal of this tab (and whether it goes beside or below).
     pub split_pick: Option<(u64, bool)>,
     pub sftp: crate::sftp::SftpState,
+    pub monitor: HashMap<u64, crate::monitor::HostMon>,
     pub collab: crate::collab::CollabState,
     pub key_import: Option<crate::screens::KeyImport>,
     pub show_snippets_menu: bool,
@@ -335,6 +340,7 @@ impl App {
             key_import: None,
             history: crate::autocomplete::History::load(None),
             hist_jobs: vec![],
+            monitor: HashMap::new(),
             hist_tried: Default::default(),
             lock,
             vault_key: None,
@@ -1649,6 +1655,7 @@ impl eframe::App for App {
                         Screen::KnownHosts => self.screen_known_hosts(ui),
                         Screen::Logs => self.screen_logs(ui),
                         Screen::Sftp => self.screen_sftp(ui),
+                        Screen::Monitor => self.screen_monitor(ui),
                         Screen::Collaboration => self.screen_collab(ui),
                         Screen::Settings => self.screen_settings(ui),
                     }

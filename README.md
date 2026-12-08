@@ -7,6 +7,7 @@ sync server you host yourself.
 
 - Hosts, groups, keychain, snippets, port forwarding, known hosts, session logs
 - SFTP browser with two panes, host to host transfers and path autocomplete
+- Monitor screen: CPU, memory and disk of your Linux hosts over SSH, with nothing installed on them
 - Command history and autocomplete
 - Optional master password: the vault, logs and history are encrypted (Argon2id + XChaCha20-Poly1305)
 - **Sync** between your devices through your own server, end-to-end encrypted: the server only stores sealed data
