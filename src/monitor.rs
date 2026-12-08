@@ -1,8 +1,10 @@
 //! The Monitor screen: reads a few numbers from Linux hosts over ssh while the screen is shown.
 
 use crate::app::App;
+use crate::icons::Icon;
 use crate::model::{Host, Protocol};
 use crate::screens::{empty_state, page_header};
+use crate::sftp::icon_btn;
 use crate::ui::{AMBER, BG_CONTENT, BLUE, BORDER, CARD, GREEN, MUTED, RED, TEXT, submenu_item};
 use eframe::egui::{self, Color32, Frame, Pos2, RichText, Sense, Stroke, Vec2};
 use std::collections::VecDeque;
@@ -34,12 +36,44 @@ echo "has docker"
 printf '%s\n' "$d" | sed '/^$/d;s/^/ctr /' | head -n 50
 fi
 "#;
+/// Who has been knocking in the last day. Added to the details only every `SEC_EVERY`.
+/// Without these groups `journalctl` quietly shows nothing, which would read as "no attempts".
+// shortcut: needs journald, and Nginx logs named *access.log in /var/log/nginx in the default format; past 8 s the SSH count is partial and the web part shows as unavailable
+const SEC_SCRIPT: &str = r#"echo sec
+case " $(id -nG) " in *" root "*|*" adm "*|*" wheel "*|*" systemd-journal "*)
+if command -v journalctl >/dev/null 2>&1; then
+echo "has ssh"
+timeout 8 journalctl _COMM=sshd _COMM=sshd-session --since '24 hours ago' -n 200000 -o short --no-pager 2>/dev/null | awk '
+{ ip = ""; for (i = 7; i <= NF; i++) if ($i == "port") ip = $(i-1) }
+$6 == "Accepted" { ok[$9 " " ip]++; next }
+($6 == "Failed" && $7 == "password") || ($6 == "Invalid" && $7 == "user") || ($6 == "Connection" && ($9 == "authenticating" || $9 == "invalid")) || ($6 == "Disconnected" && ($8 == "authenticating" || $8 == "invalid")) { if (!($5 in seen)) { seen[$5] = 1; n++; if (ip != "") from[ip]++ } }
+END { print "sshfail", n+0; for (i in from) print "sship", from[i], i; for (i in ok) print "sshok", ok[i], i }
+' | sort -k1,1 -k2,2nr | awk '++n[$1] <= 5'
+fi;;
+esac
+set --
+for f in /var/log/nginx/*access.log; do [ -r "$f" ] && set -- "$@" "$f.1" "$f"; done
+if [ $# -gt 0 ]; then
+tail -q -n 200000 "$@" 2>/dev/null | timeout 8 awk -v c="$(date -d '24 hours ago' +%Y%m%d%H%M%S)" '
+{ split($4, t, /[[\/:]/); m = index("JanFebMarAprMayJunJulAugSepOctNovDec", t[3]); if (!m || $4 !~ /^\[[0-9]/) next
+  known++; if (sprintf("%04d%02d%02d%02d%02d%02d", t[4], (m+2)/3, t[2], t[5], t[6], t[7]) < c) next }
+$6 == "\"POST" && tolower($7) ~ /login|signin|sign-in/ { l++; lip[$1]++ }
+$9 == "429" { r++; rip[$1]++ }
+END { if (NR && !known) exit
+  print "has web"; print "weblogin", l+0; print "web429", r+0
+  for (i in lip) print "webloginip", lip[i], i; for (i in rip) print "web429ip", rip[i], i }
+' | sort -k1,1 -k2,2nr | awk '++n[$1] <= 5'
+fi
+"#;
+const SEC_EVERY: Duration = Duration::from_secs(300);
 pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const STALE: Duration = Duration::from_secs(30);
 /// CPU readings kept for the little graph: five minutes at `INTERVAL`.
 const HISTORY: usize = 30;
 const GRAPH_H: f32 = 12.0;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Reading a day of logs takes longer than reading a few numbers.
+const SEC_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Sample {
     pub cpu_total: u64,
@@ -179,6 +213,53 @@ pub fn parse_sample(out: &str) -> Option<Sample> {
     })
 }
 
+/// Each part is None when the host would not let us read it.
+pub struct Security {
+    pub ssh: Option<SshSec>,
+    pub web: Option<WebSec>,
+}
+
+#[derive(Default)]
+pub struct SshSec {
+    pub failed: u32,
+    /// (rejected connections, address)
+    pub ips: Vec<(u32, String)>,
+    /// (successful logins, user, address)
+    pub logins: Vec<(u32, String, String)>,
+}
+
+#[derive(Default)]
+pub struct WebSec {
+    pub logins: u32,
+    pub login_ips: Vec<(u32, String)>,
+    /// Requests answered with "429 Too Many Requests".
+    pub limited: u32,
+    pub limited_ips: Vec<(u32, String)>,
+}
+
+/// None when the output has no security part at all.
+fn parse_security(out: &str) -> Option<Security> {
+    let (mut asked, mut ssh, mut web) = (false, None::<SshSec>, None::<WebSec>);
+    for line in out.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let n = w.get(1).and_then(|x| x.parse::<u32>().ok());
+        match (w.as_slice(), n) {
+            (["sec"], _) => asked = true,
+            (["has", "ssh"], _) => ssh = Some(SshSec::default()),
+            (["has", "web"], _) => web = Some(WebSec::default()),
+            (["sshfail", _], Some(n)) => ssh.iter_mut().for_each(|s| s.failed = n),
+            (["sship", _, ip], Some(n)) => ssh.iter_mut().for_each(|s| s.ips.push((n, ip.to_string()))),
+            (["sshok", _, user, ip], Some(n)) => ssh.iter_mut().for_each(|s| s.logins.push((n, user.to_string(), ip.to_string()))),
+            (["weblogin", _], Some(n)) => web.iter_mut().for_each(|s| s.logins = n),
+            (["web429", _], Some(n)) => web.iter_mut().for_each(|s| s.limited = n),
+            (["webloginip", _, ip], Some(n)) => web.iter_mut().for_each(|s| s.login_ips.push((n, ip.to_string()))),
+            (["web429ip", _, ip], Some(n)) => web.iter_mut().for_each(|s| s.limited_ips.push((n, ip.to_string()))),
+            _ => {}
+        }
+    }
+    asked.then_some(Security { ssh, web })
+}
+
 pub fn cpu_pct(prev: &Sample, now: &Sample) -> Option<f32> {
     let total = now.cpu_total.checked_sub(prev.cpu_total).filter(|t| *t > 0)?;
     let idle = now.cpu_idle.checked_sub(prev.cpu_idle)?;
@@ -252,6 +333,8 @@ pub struct HostMon {
     pub history: VecDeque<f32>,
     /// The details are shown.
     pub open: bool,
+    /// The last security reading and when it was taken.
+    pub sec: Option<(Security, Instant)>,
     pub error: Option<String>,
     pub paused: bool,
     /// A running check; it sends its result with the time it finished.
@@ -264,9 +347,26 @@ impl HostMon {
         !self.paused && self.job.is_none() && self.next.is_none_or(|t| now >= t)
     }
 
+    pub fn sec_due(&self, now: Instant) -> bool {
+        self.open && self.sec.as_ref().is_none_or(|(_, at)| now.saturating_duration_since(*at) >= SEC_EVERY)
+    }
+
+    /// What the next check runs, and how long it may take.
+    fn script(&self, now: Instant) -> (String, Duration) {
+        let mut script = if self.open { format!("{SCRIPT}{DETAIL_SCRIPT}") } else { SCRIPT.to_string() };
+        if !self.sec_due(now) {
+            return (script, TIMEOUT);
+        }
+        script.insert_str(0, SEC_SCRIPT);
+        (script, SEC_TIMEOUT)
+    }
+
     pub fn apply(&mut self, r: Result<String, String>, now: Instant) {
         self.job = None;
         self.next = Some(now + INTERVAL);
+        if let Some(sec) = r.as_ref().ok().and_then(|out| parse_security(out)) {
+            self.sec = Some((sec, now));
+        }
         match r.and_then(|out| parse_sample(&out).ok_or_else(|| "Could not read stats (Linux only)".to_string())) {
             Ok(s) => {
                 if self.fresh(now).is_none() {
@@ -293,6 +393,7 @@ impl HostMon {
                 self.cpu = None;
                 self.rates.clear();
                 self.history.clear();
+                self.sec = None;
             }
         }
     }
@@ -320,15 +421,12 @@ impl HostMon {
     pub fn recheck(&mut self) {
         self.paused = false;
         self.next = None;
+        self.sec = None;
     }
 }
 
 fn columns_for(width: f32) -> usize {
     if width >= 900.0 { 2 } else { 1 }
-}
-
-fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(11.5)).corner_radius(6))
 }
 
 fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -435,7 +533,7 @@ fn summary(ui: &mut egui::Ui, s: Option<&Sample>, cpu: Option<f32>, history: &Ve
     });
 }
 
-fn details(ui: &mut egui::Ui, id: u64, s: &Sample, rates: &[(String, f32, f32)]) {
+fn details(ui: &mut egui::Ui, id: u64, s: &Sample, rates: &[(String, f32, f32)], sec: Option<&Security>) {
     let title = |ui: &mut egui::Ui, text: &str| {
         ui.add_space(10.0);
         ui.label(RichText::new(text).size(12.5).strong());
@@ -496,6 +594,51 @@ fn details(ui: &mut egui::Ui, id: u64, s: &Sample, rates: &[(String, f32, f32)])
             ui.end_row();
         }
     });
+    title(ui, "Security (last 24 hours, read every 5 minutes)");
+    security(ui, sec);
+}
+
+fn item(ui: &mut egui::Ui, text: String) {
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        muted(ui, text);
+    });
+}
+
+/// "address (count)" lines under a heading with the total.
+fn counted(ui: &mut egui::Ui, what: &str, total: u32, ips: &[(u32, String)]) {
+    let color = if total > 0 { TEXT() } else { MUTED() };
+    ui.label(RichText::new(format!("{what}: {total}")).size(12.0).color(color));
+    for (n, ip) in ips {
+        item(ui, format!("{ip}  ×{n}"));
+    }
+}
+
+fn security(ui: &mut egui::Ui, sec: Option<&Security>) {
+    let Some(sec) = sec else {
+        muted(ui, "Reading the logs…");
+        return;
+    };
+    match &sec.ssh {
+        None => muted(ui, "SSH: not available (needs journald, and root or the adm or systemd-journal group)"),
+        Some(s) => {
+            counted(ui, "Rejected SSH connections", s.failed, &s.ips);
+            ui.label(RichText::new("Successful SSH logins").size(12.0));
+            if s.logins.is_empty() {
+                item(ui, "None".into());
+            }
+            for (n, user, ip) in &s.logins {
+                item(ui, format!("{user} from {ip}  ×{n}"));
+            }
+        }
+    }
+    match &sec.web {
+        None => muted(ui, "Web: not available (no readable Nginx log in the default place and format)"),
+        Some(w) => {
+            counted(ui, "Web login attempts (POST …login)", w.logins, &w.login_ips);
+            counted(ui, "Blocked as too many requests (429)", w.limited, &w.limited_ips);
+        }
+    }
 }
 
 enum Act {
@@ -553,20 +696,20 @@ impl App {
                     Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER())).corner_radius(10).inner_margin(10).show(ui, |ui| {
                         ui.set_width(ui.available_width().min(560.0));
                         ui.spacing_mut().item_spacing.y = 5.0;
-                        ui.spacing_mut().interact_size.y = 18.0;
-                        ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
+                        ui.spacing_mut().interact_size.y = 26.0; // header row: as tall as the icon buttons, so the dot lines up
                         ui.horizontal(|ui| {
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 4.0, color);
                             // buttons first, so a long host name is cut short instead of pushing them out
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if small_button(ui, "Remove").clicked() {
+                                if icon_btn(ui, Icon::Close, true, "Remove from Monitor").clicked() {
                                     act = Some(Act::Remove(h.id));
                                 }
-                                if small_button(ui, "Recheck").clicked() {
+                                if icon_btn(ui, Icon::Sync, true, "Recheck").clicked() {
                                     act = Some(Act::Recheck(h.id));
                                 }
-                                if small_button(ui, if m.open { "Hide" } else { "Details" }).clicked() {
+                                let (icon, tip) = if m.open { (Icon::ChevUp, "Hide details") } else { (Icon::ChevDown, "Details") };
+                                if icon_btn(ui, icon, true, tip).clicked() {
                                     act = Some(Act::Details(h.id));
                                 }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -575,13 +718,14 @@ impl App {
                                 });
                             });
                         });
+                        ui.spacing_mut().interact_size.y = 18.0;
                         if let Some(e) = &m.error {
                             let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
                             ui.label(RichText::new(format!("{e}{note}")).size(11.5).color(MUTED()));
                         } else {
                             summary(ui, s, s.and(m.cpu), &m.history, &m.rates);
                             if let (true, Some(s)) = (m.open, s) {
-                                details(ui, h.id, s, &m.rates);
+                                details(ui, h.id, s, &m.rates, m.sec.as_ref().map(|(x, _)| x));
                             }
                         }
                     });
@@ -631,7 +775,7 @@ impl App {
         if self.demo || !m.due(now) {
             return;
         }
-        let script = if m.open { format!("{SCRIPT}{DETAIL_SCRIPT}") } else { SCRIPT.to_string() };
+        let (script, timeout) = m.script(now);
         crate::model::tighten_known_hosts();
         if let Some(why) = self.connection_problem(h) {
             if let Some(m) = self.monitor.get_mut(&h.id) {
@@ -644,7 +788,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = crate::sftp::run_ssh_within(&cfg, &script, Some(TIMEOUT));
+            let r = crate::sftp::run_ssh_within(&cfg, &script, Some(timeout));
             let _ = tx.send((r, Instant::now()));
             ctx.request_repaint();
         });
@@ -822,5 +966,97 @@ mod tests {
         assert!(m.fresh(t).is_some() && m.fresh(t + STALE * 2).is_none());
         m.apply(Ok(A.replace(B.0, B.1)), t + STALE * 2);
         assert_eq!(m.cpu, None); // no difference against old data
+    }
+
+    #[test]
+    fn security_lines() {
+        assert!(parse_security(A).is_none());
+        let none = parse_security(&format!("{A}sec\n")).unwrap();
+        assert!(none.ssh.is_none() && none.web.is_none());
+        let out = "sec\nhas ssh\nsshfail 7\nsship 5 1.2.3.4\nsshok 2 root 9.9.9.9\nhas web\nweblogin 3\nwebloginip 3 5.5.5.5\nweb429 1\nweb429ip 1 5.5.5.5\n";
+        let s = parse_security(out).unwrap();
+        let ssh = s.ssh.unwrap();
+        assert_eq!((ssh.failed, ssh.ips, ssh.logins), (7, vec![(5, "1.2.3.4".to_string())], vec![(2, "root".to_string(), "9.9.9.9".to_string())]));
+        let web = s.web.unwrap();
+        assert_eq!((web.logins, web.limited, web.login_ips.len(), web.limited_ips.len()), (3, 1, 1, 1));
+    }
+
+    #[test]
+    fn security_is_read_rarely_and_only_with_details_open() {
+        let t = Instant::now();
+        let mut m = HostMon::default();
+        assert!(!m.sec_due(t));
+        m.open = true;
+        assert!(m.sec_due(t));
+        m.apply(Ok(format!("{A}sec\n")), t);
+        assert!(!m.sec_due(t + INTERVAL) && m.sec_due(t + SEC_EVERY));
+        m.apply(Ok(A.into()), t + INTERVAL); // an ordinary round keeps what was read
+        assert!(m.sec.is_some());
+        m.recheck();
+        assert!(m.sec_due(t));
+    }
+
+    #[test]
+    fn logs_are_read_before_the_numbers() {
+        // the numbers are timed when the check ends, so nothing slow may follow them
+        let t = Instant::now();
+        let m = HostMon { open: true, ..Default::default() };
+        let (script, timeout) = m.script(t);
+        assert!(script.starts_with(SEC_SCRIPT) && script.ends_with(DETAIL_SCRIPT) && timeout == SEC_TIMEOUT);
+        assert_eq!(HostMon::default().script(t), (SCRIPT.to_string(), TIMEOUT));
+    }
+
+    /// Runs the real script with stand-in tools, since the counting happens in shell and awk.
+    #[cfg(unix)]
+    fn run_security(groups: &str, logs: &[(&str, &str)]) -> Security {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("sshtup-sec-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = "Dec 08 10:00:00 h sshd[11]: Invalid user admin from 1.2.3.4 port 5\n\
+            Dec 08 10:00:01 h sshd[11]: Failed password for invalid user admin from 1.2.3.4 port 5 ssh2\n\
+            Dec 08 10:00:02 h sshd[12]: Connection closed by authenticating user root 1.2.3.4 port 6 [preauth]\n\
+            Dec 08 10:00:03 h sshd-session[13]: Failed password for invalid user x from 6.6.6.6 port 1 from 2.2.2.2 port 7 ssh2\n\
+            Dec 08 10:00:03 h sshd[15]: Disconnected from authenticating user root 2.2.2.2 port 9 [preauth]\n\
+            Dec 08 10:00:04 h sshd[14]: Accepted publickey for toni from 9.9.9.9 port 8 ssh2\n";
+        let tools = [("id", format!("echo '{groups}'")), ("date", "echo 20261207100000".into()), ("timeout", "shift; exec \"$@\"".into()), ("journalctl", format!("cat <<'END'\n{journal}END"))];
+        for (name, body) in tools {
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (name, text) in logs {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let script = SEC_SCRIPT.replace("/var/log/nginx", dir.to_str().unwrap());
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).env("PATH", path).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success());
+        parse_security(&String::from_utf8_lossy(&out.stdout)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn security_script_counts_the_last_day() {
+        let hit = |ip: &str, day: &str, req: &str, status: u16| format!("{ip} - - [{day}/Dec/2026:12:00:00 +0700] \"{req} HTTP/1.1\" {status} 10 \"-\" \"curl\"\n");
+        let log = [hit("5.5.5.5", "08", "POST /api/Login", 401), hit("5.5.5.5", "08", "POST /api/login", 429), hit("5.5.5.5", "01", "POST /login", 429), hit("7.7.7.7", "08", "GET /login", 200)].concat();
+        let api = hit("8.8.8.8", "08", "POST /signin", 401);
+        let s = run_security("toni adm", &[("access.log", &log), ("api.access.log", &api)]); // sites often log to their own file
+        let ssh = s.ssh.unwrap();
+        assert_eq!(ssh.failed, 4); // one per connection, however many lines it wrote
+        assert_eq!(ssh.ips, [(2, "1.2.3.4".to_string()), (2, "2.2.2.2".to_string())]); // a user name cannot fake the address
+        assert_eq!(ssh.logins, [(1, "toni".to_string(), "9.9.9.9".to_string())]);
+        let web = s.web.unwrap();
+        assert_eq!((web.logins, web.login_ips, web.limited), (3, vec![(2, "5.5.5.5".to_string()), (1, "8.8.8.8".to_string())], 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn security_script_says_unavailable_rather_than_zero() {
+        let s = run_security("toni sudo", &[]);
+        assert!(s.ssh.is_none() && s.web.is_none());
+        assert!(run_security("toni", &[("access.log", "{\"not\":\"the default format\"}\n")]).web.is_none());
+        assert_eq!(run_security("toni", &[("access.log", "")]).web.unwrap().logins, 0);
     }
 }

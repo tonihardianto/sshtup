@@ -5,7 +5,7 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
-- **Monitor** screen: CPU, memory, swap, local disks, load, OS and uptime of the Linux hosts you pick, checked over SSH while the screen is open. Each card shows usage bars, a short CPU graph, network speed and traffic since boot. **Details** adds top processes, failed services, Docker containers and speed per interface.
+- **Monitor** screen: CPU, memory, swap, local disks, load, OS and uptime of the Linux hosts you pick, checked over SSH while the screen is open. Each card shows usage bars, a short CPU graph, network speed and traffic since boot. **Details** adds top processes, failed services, Docker containers and speed per interface. It also shows the last 24 hours of rejected and successful SSH logins, and web login attempts and "429" blocks from the Nginx log.
   Nothing is installed on the server.
 
 ## 0.4.1

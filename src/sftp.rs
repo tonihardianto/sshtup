@@ -1073,13 +1073,15 @@ fn demo_entries(remote: bool) -> Vec<Entry> {
 
 // ---------------------------------------------------------------- UI --
 
-fn icon_btn(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str) -> egui::Response {
+pub(crate) fn icon_btn(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     if enabled && resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, CARD_HOVER());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     paint(ui.painter(), rect.center(), 15.0, icon, if enabled { TEXT() } else { MUTED().linear_multiply(0.45) });
+    // screen readers have no picture to go by
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     resp.on_hover_text(tip)
 }
 
