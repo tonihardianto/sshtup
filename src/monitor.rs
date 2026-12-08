@@ -17,6 +17,7 @@ LC_ALL=C df -P / | tail -n 1 | sed 's/^/disk /'
 "#;
 pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const STALE: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Sample {
     pub cpu_total: u64,
@@ -77,7 +78,8 @@ pub struct HostMon {
     pub cpu: Option<f32>,
     pub error: Option<String>,
     pub paused: bool,
-    pub job: Option<Receiver<Result<String, String>>>,
+    /// A running check; it sends its result with the time it finished.
+    pub job: Option<Receiver<(Result<String, String>, Instant)>>,
     pub next: Option<Instant>,
 }
 
@@ -102,6 +104,21 @@ impl HostMon {
                 self.cpu = None;
             }
         }
+    }
+
+    /// Takes in a result that finished at `done`; the screen may only pick it up much later.
+    pub fn finish(&mut self, r: Result<String, String>, done: Instant, now: Instant) {
+        if now.saturating_duration_since(done) > STALE && !r.as_ref().is_err_and(|e| is_auth_error(e)) {
+            *self = Self::default();
+        } else {
+            self.apply(r, done);
+        }
+    }
+
+    /// The app itself will not connect to this host: show why and wait for Recheck.
+    pub fn refuse(&mut self, why: String, now: Instant) {
+        self.apply(Err(why), now);
+        self.paused = true;
     }
 
     /// The last reading, unless it is too old to show as current.
@@ -233,7 +250,7 @@ impl App {
         let m = self.monitor.entry(h.id).or_default();
         if let Some(rx) = &m.job {
             match rx.try_recv() {
-                Ok(r) => m.apply(r, now),
+                Ok((r, done)) => m.finish(r, done, now),
                 Err(TryRecvError::Disconnected) => m.apply(Err("Check failed".into()), now),
                 Err(TryRecvError::Empty) => {}
             }
@@ -241,12 +258,20 @@ impl App {
         if self.demo || !m.due(now) {
             return;
         }
+        crate::model::tighten_known_hosts();
+        if let Some(why) = self.connection_problem(h) {
+            if let Some(m) = self.monitor.get_mut(&h.id) {
+                m.refuse(why, now);
+            }
+            return;
+        }
         let mut cfg = self.sftp_cfg(h);
         cfg.batch_if_no_secret();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::sftp::run_ssh(&cfg, SCRIPT));
+            let r = crate::sftp::run_ssh_within(&cfg, SCRIPT, Some(TIMEOUT));
+            let _ = tx.send((r, Instant::now()));
             ctx.request_repaint();
         });
         if let Some(m) = self.monitor.get_mut(&h.id) {
@@ -310,6 +335,23 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         m.job = Some(rx);
         assert!(!m.due(t));
+    }
+
+    #[test]
+    fn a_result_that_waited_too_long_is_dropped() {
+        let t = Instant::now();
+        let mut m = HostMon::default();
+        m.finish(Ok(A.into()), t, t + STALE * 2);
+        assert!(m.last.is_none() && m.error.is_none() && m.due(t + STALE * 2));
+        m.finish(Err("Permission denied (password).".into()), t, t + STALE * 2);
+        assert!(m.paused); // a refused login still counts, however old
+    }
+
+    #[test]
+    fn refused_host_stays_paused() {
+        let mut m = HostMon::default();
+        m.refuse("bad key".into(), Instant::now());
+        assert!(m.paused && m.error.as_deref() == Some("bad key"));
     }
 
     #[test]

@@ -475,11 +475,33 @@ fn apply_env(c: &mut Command, cfg: &RemoteCfg) {
 
 fn clean_err(stderr: &[u8], fallback: &str) -> String {
     let t = String::from_utf8_lossy(stderr).trim().to_string();
-    if t.is_empty() { fallback.to_string() } else { t.lines().last().unwrap_or(fallback).to_string() }
+    // a refused jump host is followed by a vaguer "connection closed" line: keep the line that says why
+    t.lines().find(|l| crate::monitor::is_auth_error(l)).or(t.lines().last()).unwrap_or(fallback).to_string()
 }
 
 /// Runs one command on the host (through a shell) and returns its output.
 pub(crate) fn run_ssh(cfg: &RemoteCfg, script: &str) -> Result<String, String> {
+    run_ssh_within(cfg, script, None)
+}
+
+/// Waits for the command, stopping it after `limit`; `None` means it was stopped.
+/// shortcut: the pipes are read after exit, so only for commands that print little when there is a limit.
+fn output_within(mut c: Command, limit: Option<std::time::Duration>) -> std::io::Result<Option<std::process::Output>> {
+    let Some(limit) = limit else { return c.output().map(Some) };
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let start = std::time::Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.wait_with_output().map(Some)
+}
+
+pub(crate) fn run_ssh_within(cfg: &RemoteCfg, script: &str, limit: Option<std::time::Duration>) -> Result<String, String> {
     let mut c = Command::new("ssh");
     c.args(&cfg.opts);
     if cfg.port != DEFAULT_SSH_PORT {
@@ -488,7 +510,7 @@ pub(crate) fn run_ssh(cfg: &RemoteCfg, script: &str) -> Result<String, String> {
     c.arg("--").arg(&cfg.target).arg(format!("sh -c {}", q(script)));
     apply_env(&mut c, cfg);
     c.stdin(Stdio::null());
-    let out = c.output().map_err(|e| format!("Cannot run ssh: {}", e))?;
+    let out = output_within(c, limit).map_err(|e| format!("Cannot run ssh: {}", e))?.ok_or("No answer from the host")?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
@@ -2498,6 +2520,24 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auth_failure_of_a_jump_host_is_the_error_shown() {
+        let err = b"me@jump: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535\n";
+        assert_eq!(super::clean_err(err, "x"), "me@jump: Permission denied (publickey).");
+        assert_eq!(super::clean_err(b"a\nb\n", "x"), "b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_is_stopped() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut c = std::process::Command::new("sleep");
+        c.arg("10");
+        assert!(super::output_within(c, Some(Duration::from_millis(200))).unwrap().is_none());
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn batch_mode_only_without_secret() {
         let cfg = |secret: &str| super::RemoteCfg { opts: vec![], port: 22, target: "h".into(), secret: secret.into() };
