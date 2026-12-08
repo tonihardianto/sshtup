@@ -3,10 +3,13 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
-## Unreleased
+## 0.5.0
 
 - **Monitor** screen: CPU, memory, swap, local disks, load, OS and uptime of the Linux hosts you pick, checked over SSH while the screen is open. Each card shows usage bars, a short CPU graph, network speed and traffic since boot. **Details** adds top processes, failed services, Docker containers and speed per interface. It also shows the last 24 hours of rejected and successful SSH logins, and web login attempts and "429" blocks from the Nginx log.
   Nothing is installed on the server.
+- Hosts and groups can be **dragged and dropped** onto a group, or onto the path above the list.
+- A key file dropped into the New Key editor is now copied into the app, like Import. A key that other users of the
+  computer can read is refused before connecting, and the Key editor offers to fix its permissions.
 
 ## 0.4.1
 
