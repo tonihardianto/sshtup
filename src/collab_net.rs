@@ -94,7 +94,7 @@ fn fail(state: &Arc<Mutex<LinkState>>, ctx: &egui::Context, msg: &str) {
 pub fn start_host(
     server: String,
     token: String,
-    parser: Arc<Mutex<vt100::Parser>>,
+    parser: Arc<Mutex<crate::term::Parser>>,
     pty_writer: Arc<Mutex<Box<dyn Write + Send>>>,
     shared: Arc<Shared>,
     ctx: egui::Context,
@@ -280,7 +280,7 @@ mod tests {
         let guest_exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/debug/sshtup{}", std::env::consts::EXE_SUFFIX));
         let base = base.to_string();
         // the host's terminal: a screen, a place where typed bytes land, and the output tap
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(std::num::NonZeroU16::new(24).unwrap(), std::num::NonZeroU16::new(80).unwrap(), 0)));
+        let parser = Arc::new(Mutex::new(crate::term::Parser::new_with_callbacks(std::num::NonZeroU16::new(24).unwrap(), std::num::NonZeroU16::new(80).unwrap(), 0, Default::default())));
         parser.lock().unwrap().process(b"already on screen");
         let typed = Arc::new(Mutex::new(Vec::<u8>::new()));
         struct Sink(Arc<Mutex<Vec<u8>>>);

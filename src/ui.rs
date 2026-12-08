@@ -501,19 +501,19 @@ pub fn status_dot(painter: &egui::Painter, center: Pos2, color: Color32) {
 }
 
 /// Returns (tab clicked, close clicked, the tab's response for context menus).
-pub fn tab_button(ui: &mut egui::Ui, label: &str, active: bool, closable: bool, dot: Option<Color32>, glyph: Option<&str>) -> (bool, bool, egui::Response) {
-    tab_button_with(ui, label, active, closable, dot, glyph, &[])
+pub fn tab_button(ui: &mut egui::Ui, label: &str, active: bool, closable: bool, tint: Option<Color32>, glyph: Option<&str>) -> (bool, bool, egui::Response) {
+    tab_button_with(ui, label, active, closable, tint, glyph, &[])
 }
 
 /// A tab that also shows a stack of avatars (the people in a shared terminal).
-pub fn tab_button_with(ui: &mut egui::Ui, label: &str, active: bool, closable: bool, dot: Option<Color32>, glyph: Option<&str>, people: &[(String, Color32)]) -> (bool, bool, egui::Response) {
+pub fn tab_button_with(ui: &mut egui::Ui, label: &str, active: bool, closable: bool, tint: Option<Color32>, glyph: Option<&str>, people: &[(String, Color32)]) -> (bool, bool, egui::Response) {
     let font = FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT());
     let mut w = galley.size().x + 28.0;
     if closable {
         w += 22.0;
     }
-    if dot.is_some() || glyph.is_some() {
+    if glyph.is_some() {
         w += 18.0;
     }
     let stack = if people.is_empty() { 0.0 } else { 18.0 + 14.0 * (people.len() - 1) as f32 + 6.0 };
@@ -523,13 +523,11 @@ pub fn tab_button_with(ui: &mut egui::Ui, label: &str, active: bool, closable: b
     let bg = if active { BG_CONTENT() } else if hovered { CARD() } else { Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, bg);
     let mut x = rect.left() + 12.0;
-    if let Some(d) = dot {
-        status_dot(ui.painter(), Pos2::new(x + 3.0, rect.center().y), d);
-        x += 14.0;
-    }
     if let Some(g) = glyph {
-        let gc = if active { TEXT() } else { MUTED() };
-        if let Some(ic) = crate::icons::Icon::parse(g) {
+        let gc = tint.unwrap_or(if active { TEXT() } else { MUTED() });
+        if g == "icon:busy" {
+            egui::Spinner::new().color(gc).paint_at(ui, Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(14.0)));
+        } else if let Some(ic) = crate::icons::Icon::parse(g) {
             crate::icons::paint(ui.painter(), Pos2::new(x + 7.0, rect.center().y), 14.0, ic, gc);
         } else {
             ui.painter().text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, g, FontId::proportional(14.0), gc);
@@ -833,5 +831,30 @@ mod tests {
         // the "move out" strip appears and pushes the cards down
         let (card, dim) = frame(vec![at(50.0, 95.0)], 72.0);
         assert_eq!(dim, Some(card));
+    }
+}
+
+/// The icon of a session tab: what it is connected to, or a warning once it has ended (so not only the colour tells).
+pub fn session_glyph(alive: bool, guest: bool, ssh: bool) -> &'static str {
+    match (alive, guest, ssh) {
+        (false, _, _) => "icon:alert",
+        (_, true, _) => "icon:users",
+        (_, _, true) => "icon:host",
+        _ => "icon:terminal",
+    }
+}
+
+#[cfg(test)]
+mod session_glyph_tests {
+    use super::session_glyph;
+
+    #[test]
+    fn every_state_has_a_known_icon() {
+        use crate::icons::Icon;
+        let icon = |a, g, s| Icon::parse(session_glyph(a, g, s));
+        assert_eq!(icon(true, false, true), Some(Icon::Host));
+        assert_eq!(icon(true, false, false), Some(Icon::Terminal));
+        assert_eq!(icon(true, true, false), Some(Icon::Users));
+        assert_eq!(icon(false, false, true), Some(Icon::Alert));
     }
 }
