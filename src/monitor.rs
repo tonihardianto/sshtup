@@ -3,17 +3,35 @@
 use crate::app::App;
 use crate::model::{Host, Protocol};
 use crate::screens::{empty_state, page_header};
-use crate::ui::{AMBER, BORDER, CARD, GREEN, MUTED, RED, flat_button, submenu_item};
+use crate::ui::{AMBER, BORDER, CARD, GREEN, MUTED, RED, TEXT, flat_button, submenu_item};
 use eframe::egui::{self, Color32, Frame, RichText, Stroke};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Every line it prints starts with a known word, so a login banner is simply skipped.
+/// `df -l` leaves network filesystems out, so a dead NFS share cannot hang the check.
 pub const SCRIPT: &str = r#"head -n 1 /proc/stat
-grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
 echo "load $(cat /proc/loadavg)"
 echo "up $(cat /proc/uptime)"
-LC_ALL=C df -P / | tail -n 1 | sed 's/^/disk /'
+echo "kernel $(uname -r)"
+echo "cores $(grep -c '^processor' /proc/cpuinfo)"
+( . /etc/os-release 2>/dev/null; echo "os $PRETTY_NAME" )
+LC_ALL=C df -Pk / | tail -n +2 | sed 's/^/disk /'
+LC_ALL=C df -Pkl 2>/dev/null | tail -n +2 | head -n 40 | sed 's/^/disk /'
+"#;
+/// Added to `SCRIPT` for a host whose details are open.
+const DETAIL_SCRIPT: &str = r#"echo detail
+LC_ALL=C ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null | head -n 7 | tail -n +2 | sed 's/^ */proc /'
+if command -v systemctl >/dev/null 2>&1 && f=$(systemctl --failed --no-legend --plain 2>/dev/null); then
+echo "has systemd"
+printf '%s\n' "$f" | sed '/^$/d;s/^/failed /' | head -n 30
+fi
+if d=$(timeout 10 docker ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null); then
+echo "has docker"
+printf '%s\n' "$d" | sed '/^$/d;s/^/ctr /' | head -n 50
+fi
+grep -vE '^ *(lo|veth|br-|docker|virbr)' /proc/net/dev | sed -n 's/^ *\([^:|]*\):/net \1 /p' | head -n 20
 "#;
 pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const STALE: Duration = Duration::from_secs(30);
@@ -23,33 +41,138 @@ pub struct Sample {
     pub cpu_total: u64,
     pub cpu_idle: u64,
     pub mem_pct: f32,
-    pub disk_pct: Option<u8>,
-    pub load1: f32,
+    pub mem_used_kb: u64,
+    pub mem_total_kb: u64,
+    pub swap_used_kb: u64,
+    pub swap_total_kb: u64,
+    pub load: [f32; 3],
     pub uptime: u64,
+    pub os: String,
+    pub kernel: String,
+    pub cores: u32,
+    pub disks: Vec<Disk>,
+    /// Whether the fields below were asked for.
+    pub detail: bool,
+    pub procs: Vec<Proc>,
+    /// None when the host has no systemd.
+    pub failed: Option<Vec<String>>,
+    /// (name, status); None when Docker is missing or this user may not ask it.
+    pub containers: Option<Vec<(String, String)>>,
+    /// (interface, bytes received, bytes sent) since boot.
+    pub net: Vec<(String, u64, u64)>,
+}
+
+pub struct Disk {
+    pub mount: String,
+    pub used_kb: u64,
+    pub total_kb: u64,
+    pub pct: u8,
+}
+
+pub struct Proc {
+    pub pid: u32,
+    pub cpu: f32,
+    pub mem: f32,
+    pub name: String,
+}
+
+fn parse_disk(w: &[&str]) -> Option<Disk> {
+    let [dev, total, used, _, pct, mount @ ..] = w else { return None };
+    let mount = mount.join(" ");
+    // real disks only (snap images are always "100% full"), but always the root filesystem
+    if mount != "/" && (!dev.starts_with("/dev/") || dev.starts_with("/dev/loop")) {
+        return None;
+    }
+    Some(Disk { mount, used_kb: used.parse().ok()?, total_kb: total.parse().ok()?, pct: pct.strip_suffix('%')?.parse().ok()? })
+}
+
+fn parse_proc(w: &[&str]) -> Option<Proc> {
+    let [pid, cpu, mem, name @ ..] = w else { return None };
+    let name = name.join(" ");
+    if name.is_empty() || name == "ps" {
+        return None;
+    }
+    Some(Proc { pid: pid.parse().ok()?, cpu: cpu.parse().ok()?, mem: mem.parse().ok()?, name })
 }
 
 pub fn parse_sample(out: &str) -> Option<Sample> {
-    let (mut cpu, mut total, mut avail, mut load1, mut uptime, mut disk_pct) = (None, None, None, None, None, None);
+    let (mut cpu, mut total, mut avail, mut load, mut uptime) = (None, None, None, None, None);
+    let (mut swap_total, mut swap_free, mut cores) = (0u64, 0u64, 0u32);
+    let (mut os, mut kernel, mut detail) = (String::new(), String::new(), false);
+    let (mut disks, mut procs, mut net) = (Vec::<Disk>::new(), Vec::new(), Vec::new());
+    let (mut failed, mut containers) = (None::<Vec<String>>, None::<Vec<(String, String)>>);
     for line in out.lines() {
-        let mut w = line.split_whitespace();
-        match w.next() {
-            Some("cpu") => {
-                let n: Vec<u64> = w.take(8).filter_map(|x| x.parse().ok()).collect();
+        let (key, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let first = w.first().copied().unwrap_or("");
+        match key {
+            "cpu" => {
+                let n: Vec<u64> = w.iter().take(8).filter_map(|x| x.parse().ok()).collect();
                 if n.len() >= 5 {
                     cpu = Some((n.iter().sum::<u64>(), n[3] + n[4]));
                 }
             }
-            Some("MemTotal:") => total = w.next().and_then(|x| x.parse::<u64>().ok()),
-            Some("MemAvailable:") => avail = w.next().and_then(|x| x.parse::<u64>().ok()),
-            Some("load") => load1 = w.next().and_then(|x| x.parse().ok()),
-            Some("up") => uptime = w.next().and_then(|x| x.parse::<f64>().ok()).map(|x| x as u64),
-            Some("disk") => disk_pct = w.find_map(|x| x.strip_suffix('%')?.parse().ok()),
+            "MemTotal:" => total = first.parse::<u64>().ok(),
+            "MemAvailable:" => avail = first.parse::<u64>().ok(),
+            "SwapTotal:" => swap_total = first.parse().unwrap_or(0),
+            "SwapFree:" => swap_free = first.parse().unwrap_or(0),
+            "load" => {
+                let n: Vec<f32> = w.iter().take(3).filter_map(|x| x.parse().ok()).collect();
+                load = <[f32; 3]>::try_from(n).ok();
+            }
+            "up" => uptime = first.parse::<f64>().ok().map(|x| x as u64),
+            "os" => os = rest.trim().to_string(),
+            "kernel" => kernel = rest.trim().to_string(),
+            "cores" => cores = first.parse().unwrap_or(0),
+            "disk" => {
+                if let Some(d) = parse_disk(&w).filter(|d| disks.iter().all(|x| x.mount != d.mount)) {
+                    disks.push(d);
+                }
+            }
+            "detail" => detail = true,
+            "proc" if procs.len() < 5 => procs.extend(parse_proc(&w)),
+            "has" if first == "systemd" => failed = Some(Vec::new()),
+            "has" if first == "docker" => containers = Some(Vec::new()),
+            "failed" => {
+                if let Some(f) = &mut failed {
+                    f.push(first.to_string());
+                }
+            }
+            "ctr" => {
+                if let (Some(c), Some((name, status))) = (&mut containers, rest.split_once('|')) {
+                    c.push((name.to_string(), status.to_string()));
+                }
+            }
+            "net" if w.len() >= 10 => {
+                if let (Ok(rx), Ok(tx)) = (w[1].parse::<u64>(), w[9].parse::<u64>()) {
+                    net.push((first.to_string(), rx, tx));
+                }
+            }
             _ => {}
         }
     }
-    let ((cpu_total, cpu_idle), total, avail) = (cpu?, total.filter(|t| *t > 0)?, avail?);
-    let mem_pct = total.saturating_sub(avail) as f32 * 100.0 / total as f32;
-    Some(Sample { cpu_total, cpu_idle, mem_pct, disk_pct, load1: load1?, uptime: uptime? })
+    let ((cpu_total, cpu_idle), mem_total_kb, avail) = (cpu?, total.filter(|t| *t > 0)?, avail?);
+    let mem_used_kb = mem_total_kb.saturating_sub(avail);
+    Some(Sample {
+        cpu_total,
+        cpu_idle,
+        mem_pct: mem_used_kb as f32 * 100.0 / mem_total_kb as f32,
+        mem_used_kb,
+        mem_total_kb,
+        swap_used_kb: swap_total.saturating_sub(swap_free),
+        swap_total_kb: swap_total,
+        load: load?,
+        uptime: uptime?,
+        os,
+        kernel,
+        cores,
+        disks,
+        detail,
+        procs,
+        failed,
+        containers,
+        net,
+    })
 }
 
 pub fn cpu_pct(prev: &Sample, now: &Sample) -> Option<f32> {
@@ -58,9 +181,31 @@ pub fn cpu_pct(prev: &Sample, now: &Sample) -> Option<f32> {
     Some(total.saturating_sub(idle) as f32 * 100.0 / total as f32)
 }
 
+fn net_rates(prev: &Sample, now: &Sample, elapsed: Duration) -> Vec<(String, f32, f32)> {
+    let secs = elapsed.as_secs_f32();
+    if secs <= 0.0 {
+        return Vec::new();
+    }
+    now.net
+        .iter()
+        .filter_map(|(name, rx, tx)| {
+            let (_, prx, ptx) = prev.net.iter().find(|p| p.0 == *name)?;
+            Some((name.clone(), rx.checked_sub(*prx)? as f32 / secs, tx.checked_sub(*ptx)? as f32 / secs))
+        })
+        .collect()
+}
+
 /// Errors that trying again would only repeat (and could get this computer banned).
 pub fn is_auth_error(e: &str) -> bool {
     ["Permission denied (", "Too many authentication failures", "Host key verification failed"].iter().any(|m| e.contains(m))
+}
+
+pub fn fmt_kb(kb: u64) -> String {
+    match kb {
+        1_048_576.. => format!("{:.1} GB", kb as f64 / 1_048_576.0),
+        1_024.. => format!("{} MB", kb / 1_024),
+        _ => format!("{kb} KB"),
+    }
 }
 
 pub fn fmt_uptime(secs: u64) -> String {
@@ -76,6 +221,10 @@ pub fn fmt_uptime(secs: u64) -> String {
 pub struct HostMon {
     pub last: Option<(Sample, Instant)>,
     pub cpu: Option<f32>,
+    /// (interface, bytes per second in, out), from the last two readings.
+    pub rates: Vec<(String, f32, f32)>,
+    /// The details are shown.
+    pub open: bool,
     pub error: Option<String>,
     pub paused: bool,
     /// A running check; it sends its result with the time it finished.
@@ -94,6 +243,10 @@ impl HostMon {
         match r.and_then(|out| parse_sample(&out).ok_or_else(|| "Could not read stats (Linux only)".to_string())) {
             Ok(s) => {
                 self.cpu = self.fresh(now).and_then(|p| cpu_pct(p, &s));
+                self.rates = match (self.fresh(now), &self.last) {
+                    (Some(p), Some((_, at))) => net_rates(p, &s, now.saturating_duration_since(*at)),
+                    _ => Vec::new(),
+                };
                 self.last = Some((s, now));
                 self.error = None;
             }
@@ -102,6 +255,7 @@ impl HostMon {
                 self.error = Some(e);
                 self.last = None;
                 self.cpu = None;
+                self.rates.clear();
             }
         }
     }
@@ -109,7 +263,7 @@ impl HostMon {
     /// Takes in a result that finished at `done`; the screen may only pick it up much later.
     pub fn finish(&mut self, r: Result<String, String>, done: Instant, now: Instant) {
         if now.saturating_duration_since(done) > STALE && !r.as_ref().is_err_and(|e| is_auth_error(e)) {
-            *self = Self::default();
+            *self = Self { open: self.open, ..Self::default() };
         } else {
             self.apply(r, done);
         }
@@ -132,20 +286,120 @@ impl HostMon {
     }
 }
 
-fn metric(ui: &mut egui::Ui, name: &str, value: Option<f32>) {
-    let (text, color) = match value {
-        Some(v) if v >= 90.0 => (format!("{name} {v:.0}%"), RED()),
-        Some(v) if v >= 75.0 => (format!("{name} {v:.0}%"), AMBER()),
-        Some(v) => (format!("{name} {v:.0}%"), MUTED()),
-        None => (format!("{name} -"), MUTED()),
+fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text.into()).size(12.5).color(MUTED()));
+}
+
+fn percent(ui: &mut egui::Ui, value: Option<f32>) {
+    let color = match value {
+        Some(v) if v >= 90.0 => RED(),
+        Some(v) if v >= 75.0 => AMBER(),
+        _ => TEXT(),
     };
-    ui.label(RichText::new(text).size(12.5).color(color));
+    ui.label(RichText::new(value.map_or("-".into(), |v| format!("{v:.0}%"))).size(12.5).color(color));
+}
+
+/// OS, numbers and disks: what every card shows.
+fn summary(ui: &mut egui::Ui, id: u64, s: Option<&Sample>, cpu: Option<f32>) {
+    if let Some(s) = s {
+        let cores = (s.cores > 0).then(|| format!("{} core", s.cores)).unwrap_or_default();
+        let facts = [s.os.clone(), format!("kernel {}", s.kernel), cores, format!("up {}", fmt_uptime(s.uptime))];
+        muted(ui, facts.into_iter().filter(|f| !f.is_empty() && f != "kernel ").collect::<Vec<_>>().join("  ·  "));
+        ui.add_space(4.0);
+    }
+    egui::Grid::new(("mon-summary", id)).num_columns(3).spacing([18.0, 4.0]).show(ui, |ui| {
+        muted(ui, "CPU");
+        percent(ui, cpu);
+        muted(ui, s.map_or(String::new(), |s| format!("load {:.2}  {:.2}  {:.2}", s.load[0], s.load[1], s.load[2])));
+        ui.end_row();
+        muted(ui, "RAM");
+        percent(ui, s.map(|s| s.mem_pct));
+        muted(ui, s.map_or(String::new(), |s| format!("{} / {}", fmt_kb(s.mem_used_kb), fmt_kb(s.mem_total_kb))));
+        ui.end_row();
+        let Some(s) = s else { return };
+        if s.swap_total_kb > 0 {
+            muted(ui, "Swap");
+            percent(ui, Some(s.swap_used_kb as f32 * 100.0 / s.swap_total_kb as f32));
+            muted(ui, format!("{} / {}", fmt_kb(s.swap_used_kb), fmt_kb(s.swap_total_kb)));
+            ui.end_row();
+        }
+        for d in &s.disks {
+            muted(ui, format!("Disk {}", d.mount));
+            percent(ui, Some(f32::from(d.pct)));
+            muted(ui, format!("{} / {}", fmt_kb(d.used_kb), fmt_kb(d.total_kb)));
+            ui.end_row();
+        }
+    });
+}
+
+fn details(ui: &mut egui::Ui, id: u64, s: &Sample, rates: &[(String, f32, f32)]) {
+    let title = |ui: &mut egui::Ui, text: &str| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(text).size(12.5).strong());
+    };
+    if !s.detail {
+        ui.add_space(8.0);
+        muted(ui, "Loading details…");
+        return;
+    }
+    title(ui, "Top processes (CPU averaged since each one started)");
+    egui::Grid::new(("mon-proc", id)).num_columns(4).spacing([18.0, 2.0]).show(ui, |ui| {
+        for head in ["PID", "CPU", "RAM", "Name"] {
+            muted(ui, head);
+        }
+        ui.end_row();
+        for p in &s.procs {
+            muted(ui, p.pid.to_string());
+            muted(ui, format!("{:.1}%", p.cpu));
+            muted(ui, format!("{:.1}%", p.mem));
+            muted(ui, p.name.as_str());
+            ui.end_row();
+        }
+    });
+    title(ui, "Failed services");
+    match &s.failed {
+        None => muted(ui, "Not available (no systemd)"),
+        Some(f) if f.is_empty() => muted(ui, "None"),
+        Some(f) => {
+            for unit in f {
+                ui.label(RichText::new(unit).size(12.5).color(RED()));
+            }
+        }
+    }
+    title(ui, "Docker containers");
+    match &s.containers {
+        None => muted(ui, "Not available (not installed, or this user may not use it)"),
+        Some(c) if c.is_empty() => muted(ui, "None"),
+        Some(c) => {
+            egui::Grid::new(("mon-ctr", id)).num_columns(2).spacing([18.0, 2.0]).show(ui, |ui| {
+                for (name, status) in c {
+                    muted(ui, name.as_str());
+                    let color = if status.starts_with("Up") && !status.contains("unhealthy") { MUTED() } else { AMBER() };
+                    ui.label(RichText::new(status).size(12.5).color(color));
+                    ui.end_row();
+                }
+            });
+        }
+    }
+    title(ui, "Network");
+    if rates.is_empty() {
+        muted(ui, "Measuring…");
+    }
+    egui::Grid::new(("mon-net", id)).num_columns(3).spacing([18.0, 2.0]).show(ui, |ui| {
+        for (name, rx, tx) in rates {
+            muted(ui, name.as_str());
+            muted(ui, format!("in {}/s", fmt_kb((rx / 1024.0) as u64)));
+            muted(ui, format!("out {}/s", fmt_kb((tx / 1024.0) as u64)));
+            ui.end_row();
+        }
+    });
 }
 
 enum Act {
     Add(u64),
     Remove(u64),
     Recheck(u64),
+    Details(u64),
 }
 
 impl App {
@@ -203,22 +457,19 @@ impl App {
                             if flat_button(ui, "Recheck").clicked() {
                                 act = Some(Act::Recheck(h.id));
                             }
+                            if flat_button(ui, if m.open { "Hide details" } else { "Details" }).clicked() {
+                                act = Some(Act::Details(h.id));
+                            }
                         });
                     });
                     if let Some(e) = &m.error {
                         let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
                         ui.label(RichText::new(format!("{e}{note}")).size(12.0).color(MUTED()));
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 18.0;
-                            metric(ui, "CPU", s.and(m.cpu));
-                            metric(ui, "RAM", s.map(|s| s.mem_pct));
-                            metric(ui, "Disk /", s.and_then(|s| s.disk_pct).map(f32::from));
-                            let load = s.map_or("-".into(), |s| format!("{:.2}", s.load1));
-                            let up = s.map_or("-".into(), |s| fmt_uptime(s.uptime));
-                            ui.label(RichText::new(format!("Load {load}")).size(12.5).color(MUTED()));
-                            ui.label(RichText::new(format!("Up {up}")).size(12.5).color(MUTED()));
-                        });
+                        summary(ui, h.id, s, s.and(m.cpu));
+                        if let (true, Some(s)) = (m.open, s) {
+                            details(ui, h.id, s, &m.rates);
+                        }
                     }
                 });
                 ui.add_space(8.0);
@@ -240,6 +491,14 @@ impl App {
                     m.recheck();
                 }
             }
+            Some(Act::Details(id)) => {
+                if let Some(m) = self.monitor.get_mut(&id) {
+                    m.open = !m.open;
+                    if m.open {
+                        m.next = None; // fetch them now rather than at the next round
+                    }
+                }
+            }
             None => {}
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -258,6 +517,7 @@ impl App {
         if self.demo || !m.due(now) {
             return;
         }
+        let script = if m.open { format!("{SCRIPT}{DETAIL_SCRIPT}") } else { SCRIPT.to_string() };
         crate::model::tighten_known_hosts();
         if let Some(why) = self.connection_problem(h) {
             if let Some(m) = self.monitor.get_mut(&h.id) {
@@ -270,7 +530,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = crate::sftp::run_ssh_within(&cfg, SCRIPT, Some(TIMEOUT));
+            let r = crate::sftp::run_ssh_within(&cfg, &script, Some(TIMEOUT));
             let _ = tx.send((r, Instant::now()));
             ctx.request_repaint();
         });
@@ -290,8 +550,60 @@ mod tests {
     #[test]
     fn parse() {
         let s = parse_sample(A).unwrap();
-        assert_eq!((s.cpu_total, s.cpu_idle, s.disk_pct, s.uptime), (1000, 800, Some(78), 90061));
-        assert_eq!((s.mem_pct, s.load1), (61.0, 0.42));
+        assert_eq!((s.cpu_total, s.cpu_idle, s.uptime), (1000, 800, 90061));
+        assert_eq!((s.mem_pct, s.load), (61.0, [0.42, 0.30, 0.20]));
+        assert!(!s.detail && s.failed.is_none() && s.containers.is_none());
+    }
+
+    #[test]
+    fn server_facts_and_swap() {
+        let s = parse_sample(&format!("{A}SwapTotal: 2000 kB\nSwapFree: 1500 kB\nos Ubuntu 22.04 LTS\nkernel 5.15.0\ncores 4\n")).unwrap();
+        assert_eq!((s.os.as_str(), s.kernel.as_str(), s.cores), ("Ubuntu 22.04 LTS", "5.15.0", 4));
+        assert_eq!((s.mem_used_kb, s.mem_total_kb, s.swap_used_kb, s.swap_total_kb), (610, 1000, 500, 2000));
+    }
+
+    #[test]
+    fn local_disks_without_repeats_or_snaps() {
+        let more = "disk overlay 100 50 50 50% /var/lib/docker/x\ndisk /dev/loop1 10 10 0 100% /snap/core\ndisk /dev/sda1 100 78 22 78% /\ndisk /dev/sdb1 200 162 38 81% /mnt/my data\n";
+        let s = parse_sample(&format!("{A}{more}")).unwrap();
+        let got: Vec<_> = s.disks.iter().map(|d| (d.mount.as_str(), d.used_kb, d.total_kb, d.pct)).collect();
+        assert_eq!(got, [("/", 78, 100, 78), ("/mnt/my data", 162, 200, 81)]);
+    }
+
+    #[test]
+    fn details() {
+        let more = "detail\nproc 1 0.0 0.1 ps\nproc 812 12.5 3.0 mysqld\nhas systemd\nfailed nginx.service loaded failed failed A web server\nhas docker\nctr web|Up 3 days\nnet eth0 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0\n";
+        let s = parse_sample(&format!("{A}{more}")).unwrap();
+        assert!(s.detail);
+        assert_eq!(s.procs.len(), 1); // our own `ps` is left out
+        assert_eq!((s.procs[0].pid, s.procs[0].cpu, s.procs[0].mem, s.procs[0].name.as_str()), (812, 12.5, 3.0, "mysqld"));
+        assert_eq!(s.failed, Some(vec!["nginx.service".to_string()]));
+        assert_eq!(s.containers, Some(vec![("web".to_string(), "Up 3 days".to_string())]));
+        assert_eq!(s.net, [("eth0".to_string(), 1000, 2000)]);
+    }
+
+    #[test]
+    fn network_speed_is_bytes_per_second() {
+        let t = Instant::now();
+        let mut m = HostMon::default();
+        let out = |rx: u64, tx: u64| format!("{A}net eth0 {rx} 0 0 0 0 0 0 0 {tx} 0\n");
+        m.apply(Ok(out(1000, 2000)), t);
+        assert!(m.rates.is_empty());
+        m.apply(Ok(out(11_000, 2000)), t + INTERVAL);
+        assert_eq!(m.rates, [("eth0".to_string(), 1000.0, 0.0)]);
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!([fmt_kb(512), fmt_kb(40 * 1024), fmt_kb(3_984_589)], ["512 KB", "40 MB", "3.8 GB"]);
+    }
+
+    #[test]
+    fn details_stay_open_when_an_old_result_is_dropped() {
+        let t = Instant::now();
+        let mut m = HostMon { open: true, ..Default::default() };
+        m.finish(Ok(A.into()), t, t + STALE * 2);
+        assert!(m.open);
     }
 
     #[test]
