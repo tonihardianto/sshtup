@@ -428,7 +428,7 @@ pub struct DragItem {
     pub sub: String,
     pub glyph: String,
     pub color: Color32,
-    /// where the card was, and where on it the pointer took hold
+    /// the card's size when picked up, and where on it the pointer took hold
     pub src: Rect,
     pub grab: Vec2,
 }
@@ -439,6 +439,23 @@ pub fn drag_source(resp: &egui::Response, kind: &'static str, id: u64, name: &st
         let at = resp.interact_pointer_pos().unwrap_or(resp.rect.center());
         resp.dnd_set_drag_payload(DragItem { kind, id, name: name.to_string(), sub: sub.to_string(), glyph: glyph.to_string(), color, src: resp.rect, grab: at - resp.rect.min });
     }
+    // noted on every frame: the list can move under the drag (the "move out" strip pushes it down)
+    if dragging(&resp.ctx).is_some_and(|d| d.kind == kind && d.id == id) {
+        resp.ctx.data_mut(|d| d.insert_temp(dim_id(), resp.rect));
+    }
+}
+
+fn dim_id() -> egui::Id {
+    egui::Id::unique("dnd_dim")
+}
+
+/// Where the dragged card was drawn last; None when it is no longer on screen.
+fn take_dim_rect(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data_mut(|d| {
+        let r = d.get_temp::<Rect>(dim_id());
+        d.remove::<Rect>(dim_id());
+        r
+    })
 }
 
 /// The item being dragged right now, if any.
@@ -448,11 +465,14 @@ pub fn dragging(ctx: &egui::Context) -> Option<std::sync::Arc<DragItem>> {
 
 /// While something is dragged: dims the card it came from and draws a lifted copy of it that follows the pointer.
 pub fn drag_ghost(ctx: &egui::Context) {
+    let dim = take_dim_rect(ctx);
     let Some(d) = dragging(ctx) else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd_ghost")));
-    p.rect_filled(d.src, 10.0, BG_CONTENT().linear_multiply(0.6));
+    if let Some(r) = dim {
+        p.rect_filled(r, 10.0, BG_CONTENT().linear_multiply(0.6));
+    }
     let size = Vec2::new(d.src.width().min(300.0), d.src.height().min(64.0));
     let r = Rect::from_min_size(pos - d.grab.min(size), size);
     p.rect_filled(r.translate(Vec2::new(0.0, 4.0)).expand(1.0), 12.0, Color32::from_black_alpha(70));
@@ -783,4 +803,35 @@ pub fn icon_item(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str, color
     crate::icons::paint(ui.painter(), Pos2::new(r.left() + 18.0, r.center().y), 15.0, icon, color);
     ui.painter().text(Pos2::new(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, PointerButton, RawInput};
+
+    #[test]
+    fn the_dimmed_spot_follows_the_card_when_the_list_moves() {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<Event>, top: f32| {
+            let card = Rect::from_min_size(Pos2::new(10.0, top), Vec2::new(200.0, 60.0));
+            let mut dim = None;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0)));
+            let mut out = ctx.run_ui(RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                let resp = ui.interact(card, egui::Id::unique("card"), egui::Sense::click_and_drag());
+                drag_source(&resp, "host", 1, "web", "", "W", Color32::WHITE);
+                dim = take_dim_rect(ui.ctx()).or(dim);
+            });
+            out.textures_delta.clear(); // nothing is drawn, and egui insists the textures are dealt with
+            (card, dim)
+        };
+        let at = |x, y| Event::PointerMoved(Pos2::new(x, y));
+        frame(vec![], 20.0);
+        frame(vec![at(50.0, 40.0), Event::PointerButton { pos: Pos2::new(50.0, 40.0), button: PointerButton::Primary, pressed: true, modifiers: Default::default() }], 20.0);
+        frame(vec![at(50.0, 90.0)], 20.0);
+        assert!(dragging(&ctx).is_some());
+        // the "move out" strip appears and pushes the cards down
+        let (card, dim) = frame(vec![at(50.0, 95.0)], 72.0);
+        assert_eq!(dim, Some(card));
+    }
 }

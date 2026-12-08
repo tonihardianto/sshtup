@@ -3,6 +3,10 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
+## Unreleased
+
+- While dragging inside a group, the dimmed spot now stays on the card you picked up.
+
 ## 0.5.0
 
 - **Monitor** screen: CPU, memory, swap, local disks, load, OS and uptime of the Linux hosts you pick, checked over SSH while the screen is open. Each card shows usage bars, a short CPU graph, network speed and traffic since boot. **Details** adds top processes, failed services, Docker containers and speed per interface. It also shows the last 24 hours of rejected and successful SSH logins, and web login attempts and "429" blocks from the Nginx log.
