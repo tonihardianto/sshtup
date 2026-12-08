@@ -1,6 +1,11 @@
 //! The Monitor screen: reads a few numbers from Linux hosts over ssh while the screen is shown.
 
-use std::sync::mpsc::Receiver;
+use crate::app::App;
+use crate::model::{Host, Protocol};
+use crate::screens::{empty_state, page_header};
+use crate::ui::{AMBER, BORDER, CARD, GREEN, MUTED, RED, flat_button, submenu_item};
+use eframe::egui::{self, Color32, Frame, RichText, Stroke};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Every line it prints starts with a known word, so a login banner is simply skipped.
@@ -107,6 +112,146 @@ impl HostMon {
     pub fn recheck(&mut self) {
         self.paused = false;
         self.next = None;
+    }
+}
+
+fn metric(ui: &mut egui::Ui, name: &str, value: Option<f32>) {
+    let (text, color) = match value {
+        Some(v) if v >= 90.0 => (format!("{name} {v:.0}%"), RED()),
+        Some(v) if v >= 75.0 => (format!("{name} {v:.0}%"), AMBER()),
+        Some(v) => (format!("{name} {v:.0}%"), MUTED()),
+        None => (format!("{name} -"), MUTED()),
+    };
+    ui.label(RichText::new(text).size(12.5).color(color));
+}
+
+enum Act {
+    Add(u64),
+    Remove(u64),
+    Recheck(u64),
+}
+
+impl App {
+    /// Drawing this screen is what drives the checks, so they stop as soon as it is not shown.
+    pub fn screen_monitor(&mut self, ui: &mut egui::Ui) {
+        let mut act = None;
+        let usable = |h: &&Host| h.protocol == Protocol::Ssh && self.in_vault("host", h.id);
+        let watched = &self.vault.settings.monitored;
+        let shown: Vec<Host> = watched.iter().filter_map(|id| self.vault.hosts.iter().find(|h| h.id == *id)).filter(usable).cloned().collect();
+        let others: Vec<(u64, String)> = self.vault.hosts.iter().filter(usable).filter(|h| !watched.contains(&h.id)).map(|h| (h.id, h.display_label())).collect();
+
+        page_header(ui, "Monitor", |ui| {
+            ui.add_enabled_ui(!others.is_empty(), |ui| {
+                ui.menu_button("+ Add host", |ui| {
+                    ui.set_min_width(180.0);
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (id, label) in &others {
+                            if submenu_item(ui, label).clicked() {
+                                act = Some(Act::Add(*id));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        if shown.is_empty() {
+            empty_state(ui, "No hosts monitored", "Add a Linux host to see its CPU, memory and disk while this screen is open.");
+        }
+
+        let now = Instant::now();
+        for h in &shown {
+            self.monitor_tick(h, now, ui.ctx());
+        }
+
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let w = ui.available_width().min(760.0) - 30.0;
+            for h in &shown {
+                let Some(m) = self.monitor.get(&h.id) else { continue };
+                let s = m.fresh(now);
+                let (status, color): (&str, Color32) = match (&m.error, s) {
+                    (Some(_), _) => ("offline", RED()),
+                    (None, Some(_)) => ("online", GREEN()),
+                    (None, None) => ("checking…", MUTED()),
+                };
+                Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER())).corner_radius(10).inner_margin(14).show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(h.display_label()).size(14.0).strong());
+                        ui.label(RichText::new(status).size(12.5).color(color));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if flat_button(ui, "Remove").clicked() {
+                                act = Some(Act::Remove(h.id));
+                            }
+                            if flat_button(ui, "Recheck").clicked() {
+                                act = Some(Act::Recheck(h.id));
+                            }
+                        });
+                    });
+                    if let Some(e) = &m.error {
+                        let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
+                        ui.label(RichText::new(format!("{e}{note}")).size(12.0).color(MUTED()));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 18.0;
+                            metric(ui, "CPU", s.and(m.cpu));
+                            metric(ui, "RAM", s.map(|s| s.mem_pct));
+                            metric(ui, "Disk /", s.and_then(|s| s.disk_pct).map(f32::from));
+                            let load = s.map_or("-".into(), |s| format!("{:.2}", s.load1));
+                            let up = s.map_or("-".into(), |s| fmt_uptime(s.uptime));
+                            ui.label(RichText::new(format!("Load {load}")).size(12.5).color(MUTED()));
+                            ui.label(RichText::new(format!("Up {up}")).size(12.5).color(MUTED()));
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+
+        match act {
+            Some(Act::Add(id)) => {
+                self.vault.settings.monitored.push(id);
+                self.dirty = true;
+            }
+            Some(Act::Remove(id)) => {
+                self.vault.settings.monitored.retain(|x| *x != id);
+                self.monitor.remove(&id);
+                self.dirty = true;
+            }
+            Some(Act::Recheck(id)) => {
+                if let Some(m) = self.monitor.get_mut(&id) {
+                    m.recheck();
+                }
+            }
+            None => {}
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Takes in a finished check of this host and starts the next one when it is time.
+    fn monitor_tick(&mut self, h: &Host, now: Instant, ctx: &egui::Context) {
+        let m = self.monitor.entry(h.id).or_default();
+        if let Some(rx) = &m.job {
+            match rx.try_recv() {
+                Ok(r) => m.apply(r, now),
+                Err(TryRecvError::Disconnected) => m.apply(Err("Check failed".into()), now),
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if self.demo || !m.due(now) {
+            return;
+        }
+        let mut cfg = self.sftp_cfg(h);
+        cfg.batch_if_no_secret();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::sftp::run_ssh(&cfg, SCRIPT));
+            ctx.request_repaint();
+        });
+        if let Some(m) = self.monitor.get_mut(&h.id) {
+            m.job = Some(rx);
+        }
     }
 }
 

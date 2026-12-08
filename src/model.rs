@@ -229,6 +229,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// What the user told the welcome screen to call them.
     pub user_name: String,
+    /// Hosts on the Monitor screen. Settings are not synced, so no one else's app connects because of this list.
+    pub monitored: Vec<u64>,
 }
 
 impl Default for Settings {
@@ -260,6 +262,7 @@ impl Default for Settings {
             remote_history: true,
             onboarded: false,
             user_name: String::new(),
+            monitored: Vec::new(),
         }
     }
 }

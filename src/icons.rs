@@ -71,6 +71,7 @@ impl Icon {
             "file" => Icon::File,
             "users" => Icon::Users,
             "upload" => Icon::Upload,
+            "list" => Icon::List,
             _ => return None,
         })
     }

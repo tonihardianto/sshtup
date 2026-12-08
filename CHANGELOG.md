@@ -3,6 +3,11 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
+## Unreleased
+
+- **Monitor** screen: CPU, memory, disk, load and uptime of the Linux hosts you pick, checked over SSH while the screen is open.
+  Nothing is installed on the server.
+
 ## 0.4.1
 
 - Teams: the owner can **delete a team** (the bin icon on the team's card in Settings > Sync). Every item in it goes back

@@ -182,6 +182,15 @@ pub struct RemoteCfg {
     secret: String,
 }
 
+impl RemoteCfg {
+    /// With nothing to answer a prompt with, ssh must not try: an empty password still counts as a failed login.
+    pub(crate) fn batch_if_no_secret(&mut self) {
+        if self.secret.is_empty() {
+            self.opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+        }
+    }
+}
+
 enum Op {
     Mkdir(Side, String),
     Rename(Side, String, String),
@@ -470,7 +479,7 @@ fn clean_err(stderr: &[u8], fallback: &str) -> String {
 }
 
 /// Runs one command on the host (through a shell) and returns its output.
-fn run_ssh(cfg: &RemoteCfg, script: &str) -> Result<String, String> {
+pub(crate) fn run_ssh(cfg: &RemoteCfg, script: &str) -> Result<String, String> {
     let mut c = Command::new("ssh");
     c.args(&cfg.opts);
     if cfg.port != DEFAULT_SSH_PORT {
@@ -2489,6 +2498,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn batch_mode_only_without_secret() {
+        let cfg = |secret: &str| super::RemoteCfg { opts: vec![], port: 22, target: "h".into(), secret: secret.into() };
+        let mut c = cfg("");
+        c.batch_if_no_secret();
+        assert_eq!(c.opts, ["-o", "BatchMode=yes"]);
+        let mut c = cfg("x");
+        c.batch_if_no_secret();
+        assert!(c.opts.is_empty());
+    }
+
     use super::*;
 
     #[test]
