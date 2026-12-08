@@ -834,6 +834,34 @@ impl App {
             ui.add_space(6.0);
         }
 
+        // while dragging inside a group: a big strip to drop the item one level up
+        if let (Some(cur), Some(d)) = (self.cur_group, crate::ui::dragging(ui.ctx())) {
+            let up = self.vault.groups.iter().find(|g| g.id == cur).and_then(|g| g.parent);
+            if self.drop_ok(&d, up) {
+                let name = up.and_then(|i| self.vault.groups.iter().find(|g| g.id == i)).map(|g| g.name.clone()).unwrap_or_else(|| "All hosts".into());
+                let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+                let over = r.contains_pointer();
+                ui.painter().rect_filled(rect, 10.0, BLUE().linear_multiply(if over { 0.22 } else { 0.10 }));
+                {
+                    // dashed outline: a rounded rectangle walked as a path
+                    let r = rect.shrink(0.5);
+                    let rad = 10.0_f32;
+                    let mut pts: Vec<Pos2> = vec![];
+                    for (c, a0) in [(Pos2::new(r.right() - rad, r.top() + rad), -90.0_f32), (Pos2::new(r.right() - rad, r.bottom() - rad), 0.0), (Pos2::new(r.left() + rad, r.bottom() - rad), 90.0), (Pos2::new(r.left() + rad, r.top() + rad), 180.0)] {
+                        for i in 0..=8 {
+                            let a = (a0 + 90.0 * i as f32 / 8.0).to_radians();
+                            pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
+                        }
+                    }
+                    pts.push(pts[0]);
+                    ui.painter().extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.5, BLUE().linear_multiply(0.8)), 6.0, 4.0));
+                }
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("Drop here to move out to {}", name), FontId::proportional(13.0), BLUE());
+                self.drop_target(ui, &r, up);
+                ui.add_space(8.0);
+            }
+        }
+
         let looks_quick = !q.is_empty() && (q.contains('@') || q.starts_with("ssh "));
         if looks_quick {
             let (r, _) = item_card(ui, Vec2::new(ui.available_width().min(420.0), 56.0), &format!("Connect to {}", self.search.trim()), "Quick connect", "icon:terminal", GREEN(), None, "", 0.0, false);
@@ -855,11 +883,11 @@ impl App {
             .hosts
             .iter()
             .filter(|h| self.in_vault("host", h.id))
-                        .filter(|h| if q.is_empty() { h.group == self.cur_group && !h.pinned } else { h.label.to_lowercase().contains(&q) || h.address.to_lowercase().contains(&q) || h.tags.iter().any(|t| t.to_lowercase().contains(&q)) })
+                        .filter(|h| if q.is_empty() { h.group == self.cur_group && (!h.pinned || self.cur_group.is_some()) } else { h.label.to_lowercase().contains(&q) || h.address.to_lowercase().contains(&q) || h.tags.iter().any(|t| t.to_lowercase().contains(&q)) })
             .cloned()
             .collect();
         sort(&mut hosts, &self.vault.settings.sort_by);
-        let mut pinned: Vec<Host> = if q.is_empty() { self.vault.hosts.iter().filter(|h| h.pinned && self.in_vault("host", h.id)).cloned().collect() } else { vec![] };
+        let mut pinned: Vec<Host> = if q.is_empty() && self.cur_group.is_none() { self.vault.hosts.iter().filter(|h| h.pinned && self.in_vault("host", h.id)).cloned().collect() } else { vec![] };
         sort(&mut pinned, &self.vault.settings.sort_by);
         let groups: Vec<Group> = if q.is_empty() { self.vault.groups.iter().filter(|g| g.parent == self.cur_group && self.in_vault("group", g.id)).cloned().collect() } else { vec![] };
 
