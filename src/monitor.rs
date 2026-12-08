@@ -3,8 +3,9 @@
 use crate::app::App;
 use crate::model::{Host, Protocol};
 use crate::screens::{empty_state, page_header};
-use crate::ui::{AMBER, BORDER, CARD, GREEN, MUTED, RED, TEXT, flat_button, submenu_item};
-use eframe::egui::{self, Color32, Frame, RichText, Stroke};
+use crate::ui::{AMBER, BG_CONTENT, BLUE, BORDER, CARD, GREEN, MUTED, RED, TEXT, flat_button, submenu_item};
+use eframe::egui::{self, Color32, Frame, Pos2, RichText, Sense, Stroke, Vec2};
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ echo "cores $(grep -c '^processor' /proc/cpuinfo)"
 ( . /etc/os-release 2>/dev/null; echo "os $PRETTY_NAME" )
 LC_ALL=C df -Pk / | tail -n +2 | sed 's/^/disk /'
 LC_ALL=C df -Pkl 2>/dev/null | tail -n +2 | head -n 40 | sed 's/^/disk /'
+grep -vE '^ *(lo|veth|br-|docker|virbr)' /proc/net/dev | sed -n 's/^ *\([^:|]*\):/net \1 /p' | head -n 20
 "#;
 /// Added to `SCRIPT` for a host whose details are open.
 const DETAIL_SCRIPT: &str = r#"echo detail
@@ -31,10 +33,11 @@ if d=$(timeout 10 docker ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null); t
 echo "has docker"
 printf '%s\n' "$d" | sed '/^$/d;s/^/ctr /' | head -n 50
 fi
-grep -vE '^ *(lo|veth|br-|docker|virbr)' /proc/net/dev | sed -n 's/^ *\([^:|]*\):/net \1 /p' | head -n 20
 "#;
 pub const INTERVAL: Duration = Duration::from_secs(10);
 pub const STALE: Duration = Duration::from_secs(30);
+/// CPU readings kept for the little graph: five minutes at `INTERVAL`.
+const HISTORY: usize = 30;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Sample {
@@ -202,9 +205,30 @@ pub fn is_auth_error(e: &str) -> bool {
 
 pub fn fmt_kb(kb: u64) -> String {
     match kb {
+        1_073_741_824.. => format!("{:.1} TB", kb as f64 / 1_073_741_824.0),
         1_048_576.. => format!("{:.1} GB", kb as f64 / 1_048_576.0),
         1_024.. => format!("{} MB", kb / 1_024),
         _ => format!("{kb} KB"),
+    }
+}
+
+/// Bytes received and sent since boot, over all interfaces.
+fn traffic(s: &Sample) -> (u64, u64) {
+    s.net.iter().fold((0, 0), |(rx, tx), n| (rx + n.1, tx + n.2))
+}
+
+#[derive(Debug, PartialEq)]
+enum Level {
+    Normal,
+    High,
+    Critical,
+}
+
+fn level(pct: f32) -> Level {
+    match pct {
+        90.0.. => Level::Critical,
+        75.0.. => Level::High,
+        _ => Level::Normal,
     }
 }
 
@@ -223,6 +247,8 @@ pub struct HostMon {
     pub cpu: Option<f32>,
     /// (interface, bytes per second in, out), from the last two readings.
     pub rates: Vec<(String, f32, f32)>,
+    /// Recent CPU percentages, oldest first.
+    pub history: VecDeque<f32>,
     /// The details are shown.
     pub open: bool,
     pub error: Option<String>,
@@ -242,7 +268,16 @@ impl HostMon {
         self.next = Some(now + INTERVAL);
         match r.and_then(|out| parse_sample(&out).ok_or_else(|| "Could not read stats (Linux only)".to_string())) {
             Ok(s) => {
+                if self.fresh(now).is_none() {
+                    self.history.clear();
+                }
                 self.cpu = self.fresh(now).and_then(|p| cpu_pct(p, &s));
+                if let Some(c) = self.cpu {
+                    self.history.push_back(c);
+                    if self.history.len() > HISTORY {
+                        self.history.pop_front();
+                    }
+                }
                 self.rates = match (self.fresh(now), &self.last) {
                     (Some(p), Some((_, at))) => net_rates(p, &s, now.saturating_duration_since(*at)),
                     _ => Vec::new(),
@@ -256,6 +291,7 @@ impl HostMon {
                 self.last = None;
                 self.cpu = None;
                 self.rates.clear();
+                self.history.clear();
             }
         }
     }
@@ -290,45 +326,101 @@ fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(12.5).color(MUTED()));
 }
 
-fn percent(ui: &mut egui::Ui, value: Option<f32>) {
-    let color = match value {
-        Some(v) if v >= 90.0 => RED(),
-        Some(v) if v >= 75.0 => AMBER(),
-        _ => TEXT(),
-    };
-    ui.label(RichText::new(value.map_or("-".into(), |v| format!("{v:.0}%"))).size(12.5).color(color));
+fn level_color(pct: f32, normal: Color32) -> Color32 {
+    match level(pct) {
+        Level::Critical => RED(),
+        Level::High => AMBER(),
+        Level::Normal => normal,
+    }
 }
 
-/// OS, numbers and disks: what every card shows.
-fn summary(ui: &mut egui::Ui, id: u64, s: Option<&Sample>, cpu: Option<f32>) {
+fn bar(ui: &mut egui::Ui, pct: Option<f32>, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(20.0), 7.0), Sense::hover());
+    ui.painter().rect_filled(rect, 4, BORDER());
+    if let Some(p) = pct {
+        let mut fill = rect;
+        fill.set_width(rect.width() * (p / 100.0).clamp(0.0, 1.0));
+        ui.painter().rect_filled(fill, 4, level_color(p, BLUE()));
+    }
+}
+
+/// CPU over the last few minutes, always on a 0 to 100 scale.
+fn graph(ui: &mut egui::Ui, values: &VecDeque<f32>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
+    let step = rect.width() / (HISTORY - 1) as f32;
+    let points: Vec<Pos2> = values
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, v)| Pos2::new(rect.right() - step * i as f32, rect.bottom() - rect.height() * (v / 100.0).clamp(0.0, 1.0)))
+        .collect();
+    ui.painter().line(points, Stroke::new(1.5, BLUE()));
+}
+
+/// One of the three big boxes. `middle` is the bar or graph under the number.
+fn tile(ui: &mut egui::Ui, name: &str, pct: Option<f32>, note: String, middle: impl FnOnce(&mut egui::Ui)) {
+    Frame::new().fill(BG_CONTENT()).corner_radius(8).inner_margin(10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        muted(ui, name);
+        let value = pct.map_or("-".into(), |v| format!("{v:.0}%"));
+        ui.label(RichText::new(value).size(24.0).strong().color(pct.map_or(MUTED(), |v| level_color(v, TEXT()))));
+        ui.allocate_ui(Vec2::new(ui.available_width(), 22.0), |ui| {
+            ui.set_min_height(22.0);
+            middle(ui);
+        });
+        ui.add(egui::Label::new(RichText::new(note).size(12.0).color(MUTED())).truncate());
+    });
+}
+
+/// OS, the three boxes, disks and network: what every card shows.
+fn summary(ui: &mut egui::Ui, s: Option<&Sample>, cpu: Option<f32>, history: &VecDeque<f32>, rates: &[(String, f32, f32)]) {
     if let Some(s) = s {
         let cores = (s.cores > 0).then(|| format!("{} core", s.cores)).unwrap_or_default();
         let facts = [s.os.clone(), format!("kernel {}", s.kernel), cores, format!("up {}", fmt_uptime(s.uptime))];
         muted(ui, facts.into_iter().filter(|f| !f.is_empty() && f != "kernel ").collect::<Vec<_>>().join("  ·  "));
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
-    egui::Grid::new(("mon-summary", id)).num_columns(3).spacing([18.0, 4.0]).show(ui, |ui| {
-        muted(ui, "CPU");
-        percent(ui, cpu);
-        muted(ui, s.map_or(String::new(), |s| format!("load {:.2}  {:.2}  {:.2}", s.load[0], s.load[1], s.load[2])));
-        ui.end_row();
-        muted(ui, "RAM");
-        percent(ui, s.map(|s| s.mem_pct));
-        muted(ui, s.map_or(String::new(), |s| format!("{} / {}", fmt_kb(s.mem_used_kb), fmt_kb(s.mem_total_kb))));
-        ui.end_row();
-        let Some(s) = s else { return };
-        if s.swap_total_kb > 0 {
-            muted(ui, "Swap");
-            percent(ui, Some(s.swap_used_kb as f32 * 100.0 / s.swap_total_kb as f32));
-            muted(ui, format!("{} / {}", fmt_kb(s.swap_used_kb), fmt_kb(s.swap_total_kb)));
-            ui.end_row();
-        }
-        for d in &s.disks {
-            muted(ui, format!("Disk {}", d.mount));
-            percent(ui, Some(f32::from(d.pct)));
-            muted(ui, format!("{} / {}", fmt_kb(d.used_kb), fmt_kb(d.total_kb)));
-            ui.end_row();
-        }
+    let sizes = |used: u64, total: u64| format!("{} of {}", fmt_kb(used), fmt_kb(total));
+    let swap = s.filter(|s| s.swap_total_kb > 0).map(|s| s.swap_used_kb as f32 * 100.0 / s.swap_total_kb as f32);
+    ui.columns(3, |col| {
+        let load = s.map_or(String::new(), |s| format!("load {:.2} · {:.2} · {:.2}", s.load[0], s.load[1], s.load[2]));
+        tile(&mut col[0], "CPU", cpu, load, |ui| graph(ui, history));
+        let ram = s.map(|s| s.mem_pct);
+        let note = s.map_or(String::new(), |s| sizes(s.mem_used_kb, s.mem_total_kb));
+        tile(&mut col[1], "RAM", ram, note, |ui| bar(ui, ram, ui.available_width()));
+        let note = s.map_or(String::new(), |s| if s.swap_total_kb > 0 { sizes(s.swap_used_kb, s.swap_total_kb) } else { "no swap".into() });
+        tile(&mut col[2], "Swap", swap, note, |ui| bar(ui, swap, ui.available_width()));
+    });
+    let Some(s) = s else { return };
+    ui.add_space(8.0);
+    for d in &s.disks {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(110.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(110.0);
+                ui.add(egui::Label::new(RichText::new(&d.mount).size(12.5)).truncate());
+            });
+            bar(ui, Some(f32::from(d.pct)), ui.available_width() - 200.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                muted(ui, format!("{} / {}", fmt_kb(d.used_kb), fmt_kb(d.total_kb)));
+                ui.label(RichText::new(format!("{}%", d.pct)).size(12.5).color(level_color(f32::from(d.pct), TEXT())));
+            });
+        });
+    }
+    if s.net.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        let speed = |v: f32| format!("{}/s", fmt_kb((v / 1024.0) as u64));
+        let now = (!rates.is_empty()).then(|| rates.iter().fold((0.0, 0.0), |(a, b), r| (a + r.1, b + r.2)));
+        ui.label(RichText::new(format!("↓ {}", now.map_or("-".into(), |n| speed(n.0)))).size(13.0));
+        ui.add_space(12.0);
+        ui.label(RichText::new(format!("↑ {}", now.map_or("-".into(), |n| speed(n.1)))).size(13.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rx, tx) = traffic(s);
+            muted(ui, format!("Traffic since boot: in {} · out {}", fmt_kb(rx / 1024), fmt_kb(tx / 1024)));
+        });
     });
 }
 
@@ -448,7 +540,9 @@ impl App {
                 Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER())).corner_radius(10).inner_margin(14).show(ui, |ui| {
                     ui.set_width(w);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(h.display_label()).size(14.0).strong());
+                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 5.0, color);
+                        ui.label(RichText::new(h.display_label()).size(15.0).strong());
                         ui.label(RichText::new(status).size(12.5).color(color));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if flat_button(ui, "Remove").clicked() {
@@ -466,7 +560,7 @@ impl App {
                         let note = if m.paused { " (checks stopped, press Recheck)" } else { "" };
                         ui.label(RichText::new(format!("{e}{note}")).size(12.0).color(MUTED()));
                     } else {
-                        summary(ui, h.id, s, s.and(m.cpu));
+                        summary(ui, s, s.and(m.cpu), &m.history, &m.rates);
                         if let (true, Some(s)) = (m.open, s) {
                             details(ui, h.id, s, &m.rates);
                         }
@@ -591,6 +685,35 @@ mod tests {
         assert!(m.rates.is_empty());
         m.apply(Ok(out(11_000, 2000)), t + INTERVAL);
         assert_eq!(m.rates, [("eth0".to_string(), 1000.0, 0.0)]);
+    }
+
+    #[test]
+    fn cpu_history_is_short_and_restarts_after_a_gap() {
+        let t = Instant::now();
+        let mut m = HostMon::default();
+        let out = |n: u64| A.replace(B.0, &format!("{} 0 0 {} 0", n * 100, n * 300));
+        for n in 1..=40 {
+            m.apply(Ok(out(n)), t + INTERVAL * n as u32);
+        }
+        assert_eq!((m.history.len(), m.history.back()), (HISTORY, Some(&25.0)));
+        m.apply(Err("Connection refused".into()), t + INTERVAL * 41);
+        assert!(m.history.is_empty());
+        m.apply(Ok(out(42)), t);
+        m.apply(Ok(out(43)), t + INTERVAL);
+        m.apply(Ok(out(44)), t + STALE * 3);
+        assert!(m.history.is_empty()); // a line across the gap would invent the minutes in between
+    }
+
+    #[test]
+    fn traffic_adds_up_the_interfaces() {
+        let s = parse_sample(&format!("{A}net eth0 1000 0 0 0 0 0 0 0 20 0\nnet eth1 500 0 0 0 0 0 0 0 5 0\n")).unwrap();
+        assert_eq!(traffic(&s), (1500, 25));
+        assert_eq!(fmt_kb(1_610_612_736), "1.5 TB");
+    }
+
+    #[test]
+    fn fuller_means_louder() {
+        assert_eq!([level(10.0), level(75.0), level(90.0)], [Level::Normal, Level::High, Level::Critical]);
     }
 
     #[test]
