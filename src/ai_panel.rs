@@ -748,15 +748,22 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         });
         let mut go = false;
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 70.0;
-            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut chat.input).hint_text("Ask about this server").desired_width(w.max(80.0)).margin(egui::vec2(8.0, 7.0)));
+            // the box and the button fill the row exactly, so its right edge lines up with the buttons above
+            let bw = 64.0;
+            let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(60.0);
+            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut chat.input).hint_text("Ask about this server").desired_width(w).margin(egui::vec2(8.0, 7.0)));
             go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if busy {
-                if flat_button(ui, "Stop").clicked() {
+            let (label, fill) = if busy { ("Stop", None) } else { ("Send", Some(crate::ui::BLUE())) };
+            let mut b = egui::Button::new(RichText::new(label).size(12.5).strong().color(if busy { ui.visuals().text_color() } else { egui::Color32::WHITE })).corner_radius(6);
+            if let Some(f) = fill {
+                b = b.fill(f).stroke(egui::Stroke::NONE);
+            }
+            if ui.add_sized([bw, 32.0], b).clicked() {
+                if busy {
                     chat.stop();
+                } else {
+                    go = true;
                 }
-            } else if crate::ui::primary_button(ui, "Send").clicked() {
-                go = true;
             }
         });
         if go && !busy && (!chat.input.trim().is_empty() || chat.attach.is_some()) {
