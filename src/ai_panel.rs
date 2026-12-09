@@ -518,6 +518,21 @@ impl Chat {
         self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
     }
 
+    /// Starts over: stops the reply and any command, and forgets the conversation. The panel keeps its width.
+    fn clear(&mut self) {
+        if let Some(j) = &self.job {
+            j.stop.store(true, AtomicOrd::SeqCst);
+        }
+        if let Some(r) = &self.agent.running {
+            r.stop.store(true, AtomicOrd::SeqCst);
+        }
+        let width = self.width;
+        let mut fresh = Chat::default();
+        fresh.width = width;
+        // Drop on the old value would stop things again, harmlessly; the flags are already set
+        *self = fresh;
+    }
+
     /// Ends whatever is going on: the reply being written, the command running, the command waiting for a click.
     fn stop(&mut self) {
         if let Some(j) = &self.job {
@@ -830,6 +845,10 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
                     acts.push(PanelAct::Close);
+                }
+                let started = !chat.msgs.is_empty() || chat.job.is_some() || chat.agent.running.is_some() || chat.agent.pending.is_some();
+                if started && crate::sftp::icon_btn(ui, crate::icons::Icon::Pencil, true, "New chat").clicked() {
+                    chat.clear();
                 }
                 if ready.is_ok() {
                     if let Some(m) = mode_pill(ui, mode, pickable) {
@@ -1181,6 +1200,33 @@ mod tests {
         assert_eq!(line_kind("  - nested"), (LineKind::Bullet, "nested".to_string()));
         assert_eq!(line_kind("text"), (LineKind::Plain, "text".to_string()));
         assert_eq!(line_kind("**bold** start"), (LineKind::Plain, "**bold** start".to_string()));
+    }
+
+    #[test]
+    fn new_chat_clears_everything_and_stops_work() {
+        let mut c = Chat::default();
+        c.width = Some(300.0);
+        c.msgs.push(Msg { user: true, text: "x".into() });
+        c.msgs.push(Msg { user: false, text: "y".into() });
+        c.input = "next".into();
+        c.attach = Some("t".into());
+        c.error = Some("e".into());
+        c.note = Some("n".into());
+        c.agent.steps = 4;
+        c.agent.pending = Some(("ls".into(), String::new()));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let jstop = Arc::new(AtomicBool::new(false));
+        c.job = Some(Job { rx, stop: jstop.clone() });
+        let (_tx2, rx2) = std::sync::mpsc::channel();
+        let rstop = Arc::new(AtomicBool::new(false));
+        c.agent.running = Some(Running { cmd: "ls".into(), rx: rx2, stop: rstop.clone() });
+        c.reply = "partial".into();
+        c.clear();
+        assert!(c.msgs.is_empty() && c.input.is_empty() && c.attach.is_none() && c.error.is_none() && c.note.is_none() && c.reply.is_empty());
+        assert!(c.job.is_none() && c.agent.running.is_none() && c.agent.pending.is_none() && c.agent.steps == 0);
+        assert!(jstop.load(AtomicOrd::SeqCst) && rstop.load(AtomicOrd::SeqCst));
+        // the panel keeps its width
+        assert_eq!(c.width, Some(300.0));
     }
 
     #[test]
