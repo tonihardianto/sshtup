@@ -971,9 +971,9 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             ui.add_enabled_ui(!busy, |ui| {
                 // two equal buttons that share the whole row
                 let cw = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
-                // plain buttons in the normal button colours, slightly rounded; the one in use has a blue edge
+                // pill buttons in the normal button colours; the one in use has a blue edge
                 let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
-                    let mut b = egui::Button::new(RichText::new(label).size(12.0)).corner_radius(6).min_size(egui::vec2(cw, 28.0));
+                    let mut b = egui::Button::new(RichText::new(label).size(12.0)).corner_radius(14).min_size(egui::vec2(cw, 28.0));
                     if on {
                         b = b.stroke(egui::Stroke::new(1.0, crate::ui::BLUE()));
                     }
