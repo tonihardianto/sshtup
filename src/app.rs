@@ -1357,6 +1357,17 @@ ui.horizontal(|ui| {
                     self.tabs[ti].focus_next = true;
                 }
                 crate::ai_panel::PanelAct::Copy(text) => ui.ctx().copy_text(text),
+                crate::ai_panel::PanelAct::AddSnippet(script) => {
+                    if self.vault.snippets.iter().any(|s| s.script == script) {
+                        self.notify("Already in your snippets".into(), crate::ui::AMBER());
+                    } else {
+                        let id = self.vault.new_id();
+                        self.vault.snippets.push(crate::model::Snippet { id, script, ..Default::default() });
+                        self.sync_place_new("snippet", id);
+                        self.dirty = true;
+                        self.notify("Added to your snippets".into(), crate::ui::GREEN());
+                    }
+                }
                 crate::ai_panel::PanelAct::SetMode(m) => {
                     let host = self.tabs[ti].sess.spec.host_id;
                     crate::ai_guard::set_mode(&mut self.vault.settings, host, m);

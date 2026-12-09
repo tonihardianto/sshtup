@@ -355,6 +355,7 @@ impl Drop for Chat {
 
 pub enum PanelAct {
     SetMode(AiMode),
+    AddSnippet(String),
     Insert(Vec<u8>),
     Copy(String),
     Close,
@@ -542,19 +543,24 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                     // the frame's own margin is added outside this width
                     ui.set_width(ui.available_width() - 16.0);
                     ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.0)).wrap().selectable(true));
-                    // where the assistant can run commands, the Run card is the control, not Insert and Copy
-                    if !closed || agent {
+                    if !closed {
                         return;
                     }
-                    ui.horizontal(|ui| {
-                        let bytes = ai::insert_bytes(&cmd, bracketed);
-                        let r = ui.add_enabled(bytes.is_some(), egui::Button::new(RichText::new("Insert").size(12.0)).corner_radius(6));
-                        let r = r.on_hover_text("Types it into the terminal. Nothing runs until you press Enter.").on_disabled_hover_text("This shell cannot take several lines at once: copy it instead");
-                        if r.clicked() {
-                            acts.extend(bytes.map(PanelAct::Insert));
+                    ui.horizontal_wrapped(|ui| {
+                        // where the assistant can run commands, the Run card is the control, not Insert and Copy
+                        if !agent {
+                            let bytes = ai::insert_bytes(&cmd, bracketed);
+                            let r = ui.add_enabled(bytes.is_some(), egui::Button::new(RichText::new("Insert").size(12.0)).corner_radius(6));
+                            let r = r.on_hover_text("Types it into the terminal. Nothing runs until you press Enter.").on_disabled_hover_text("This shell cannot take several lines at once: copy it instead");
+                            if r.clicked() {
+                                acts.extend(bytes.map(PanelAct::Insert));
+                            }
+                            if ui.add(egui::Button::new(RichText::new("Copy").size(12.0)).corner_radius(6)).clicked() {
+                                acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
+                            }
                         }
-                        if ui.add(egui::Button::new(RichText::new("Copy").size(12.0)).corner_radius(6)).clicked() {
-                            acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
+                        if ui.add(egui::Button::new(RichText::new("Add to snippets").size(12.0)).corner_radius(6)).on_hover_text("Save it in your snippets").clicked() {
+                            acts.push(PanelAct::AddSnippet(ai::copy_text(&cmd)));
                         }
                     });
                 });
