@@ -231,6 +231,57 @@ pub struct Settings {
     pub user_name: String,
     /// Hosts on the Monitor screen. Settings are not synced, so no one else's app connects because of this list.
     pub monitored: Vec<u64>,
+    /// The AI assistant's provider; an empty provider means it is off.
+    pub ai: AiSettings,
+    /// Hosts where the AI panel is off. Kept on this computer only, like the rest of the settings.
+    pub ai_blocked: Vec<u64>,
+    /// The notice that sent text leaves this computer has been accepted.
+    pub ai_warned: bool,
+    /// What the AI panel may do where a host has no mode of its own. Never `Dwyor`: that is chosen per host.
+    pub ai_default_mode: AiMode,
+    /// Modes per host id; 0 is the Local terminal. A host in `ai_blocked` is off whatever is listed here.
+    pub ai_modes: Vec<(u64, AiMode)>,
+}
+
+impl AiMode {
+    /// The more careful of two modes (Off < Suggest < Ask < Dwyor).
+    pub fn min_with(self, other: AiMode) -> AiMode {
+        let rank = |m: AiMode| m as u8;
+        if rank(self) <= rank(other) { self } else { other }
+    }
+}
+
+/// How far the AI panel may go on a host.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiMode {
+    Off,
+    /// Only shows commands; the person types and runs them.
+    #[default]
+    Suggest,
+    /// Runs a command after the person clicks Run.
+    Ask,
+    /// Runs harmless commands by itself; destructive ones still wait for a click.
+    Dwyor,
+}
+
+/// The two request shapes the AI panel speaks.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiFormat {
+    #[default]
+    OpenAi,
+    Anthropic,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: String,
+    pub format: AiFormat,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
 }
 
 impl Default for Settings {
@@ -263,6 +314,11 @@ impl Default for Settings {
             onboarded: false,
             user_name: String::new(),
             monitored: Vec::new(),
+            ai: AiSettings::default(),
+            ai_blocked: Vec::new(),
+            ai_warned: false,
+            ai_default_mode: AiMode::Suggest,
+            ai_modes: Vec::new(),
         }
     }
 }

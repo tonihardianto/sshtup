@@ -8,6 +8,7 @@ sync server you host yourself.
 - Hosts, groups, keychain, snippets, port forwarding, known hosts, session logs
 - SFTP browser with two panes, host to host transfers and path autocomplete
 - Monitor screen: CPU, memory and disk of your Linux hosts over SSH, with nothing installed on them
+- AI assistant beside the terminal, with the provider of your choice (OpenAI-compatible or Anthropic API, your own key); by default suggested commands are typed in only when you press Insert; optional per-host Ask and DWYOR modes can run commands for you (never with sudo, destructive ones always need your click)
 - Command history and autocomplete
 - Optional master password: the vault, logs and history are encrypted (Argon2id + XChaCha20-Poly1305)
 - **Sync** between your devices through your own server, end-to-end encrypted: the server only stores sealed data

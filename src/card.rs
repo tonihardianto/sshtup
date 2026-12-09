@@ -122,20 +122,27 @@ pub fn session_card(ctx: &egui::Context, area: Rect, pinned: &mut bool, c: &Card
     // was the pointer on the card in the last frame? (the card's size depends on the answer, so use the old rect)
     let last: Option<Rect> = ctx.data(|d| d.get_temp(id));
     let hover = last.zip(ctx.pointer_hover_pos()).map(|(r, p)| r.expand(4.0).contains(p)).unwrap_or(false);
-    let open = *pinned || hover || !c.alive || egui::Popup::is_any_open(ctx);
+    // an open menu keeps the card open only if the card was open already (its own Snippets menu); a menu from
+    // elsewhere, like a tab's right-click menu, must not open it
+    let was_open: bool = ctx.data(|d| d.get_temp(id.with("open"))).unwrap_or(false);
+    let open = *pinned || hover || !c.alive || (was_open && egui::Popup::is_any_open(ctx));
+    ctx.data_mut(|d| d.insert_temp(id.with("open"), open));
 
+    // The card grows from a chip to a menu. Anchoring it by its right edge uses last frame's size, so on the
+    // first open frame it jumped out over what is to its right. Anchor by the left edge with the width this
+    // state had last time (a guess before that), so it opens in place.
+    let wkey = id.with(("w", open));
+    let want_w: f32 = ctx.data(|d| d.get_temp(wkey)).unwrap_or(if open { 250.0 } else { 40.0 });
     let resp = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .pivot(match c.corner {
-            Corner::TopRight => Align2::RIGHT_TOP,
-            Corner::TopLeft => Align2::LEFT_TOP,
-            Corner::BottomRight => Align2::RIGHT_BOTTOM,
-            Corner::BottomLeft => Align2::LEFT_BOTTOM,
+            Corner::TopRight | Corner::TopLeft => Align2::LEFT_TOP,
+            Corner::BottomRight | Corner::BottomLeft => Align2::LEFT_BOTTOM,
         })
         .fixed_pos(match c.corner {
-            Corner::TopRight => Pos2::new(area.right() - 14.0, area.top() + 12.0),
+            Corner::TopRight => Pos2::new(area.right() - 14.0 - want_w, area.top() + 12.0),
             Corner::TopLeft => Pos2::new(area.left() + 14.0, area.top() + 12.0),
-            Corner::BottomRight => Pos2::new(area.right() - 14.0, area.bottom() - 12.0),
+            Corner::BottomRight => Pos2::new(area.right() - 14.0 - want_w, area.bottom() - 12.0),
             Corner::BottomLeft => Pos2::new(area.left() + 14.0, area.bottom() - 12.0),
         })
         .show(ctx, |ui| {
@@ -232,6 +239,7 @@ pub fn session_card(ctx: &egui::Context, area: Rect, pinned: &mut bool, c: &Card
                 });
         });
     ctx.data_mut(|d| d.insert_temp(id, resp.response.rect));
+    ctx.data_mut(|d| d.insert_temp(wkey, resp.response.rect.width()));
     act
 }
 

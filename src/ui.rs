@@ -754,6 +754,7 @@ pub enum SplitIcon {
     Below,
     Close,
     Search,
+    Assistant,
 }
 
 /// A small square button in the tab strip: a window cut in two (or crossed out, to join the halves again).
@@ -780,6 +781,13 @@ pub fn split_button(ui: &mut egui::Ui, icon: SplitIcon, tip: &str) -> egui::Resp
             let c = r.center() + Vec2::new(-1.5, -1.5);
             p.circle_stroke(c, 5.0, st);
             p.line_segment([c + Vec2::new(3.6, 3.6), c + Vec2::new(7.0, 7.0)], st);
+        }
+        SplitIcon::Assistant => {
+            // a speech bubble with a tail at the bottom left
+            let bb = egui::Rect::from_center_size(r.center() + Vec2::new(0.0, -1.0), Vec2::new(14.0, 10.0));
+            p.rect_stroke(bb, 3.0, st, egui::StrokeKind::Inside);
+            p.line_segment([Pos2::new(bb.left() + 3.0, bb.bottom()), Pos2::new(bb.left() + 2.5, bb.bottom() + 3.5)], st);
+            p.line_segment([Pos2::new(bb.left() + 2.5, bb.bottom() + 3.5), Pos2::new(bb.left() + 7.0, bb.bottom())], st);
         }
         SplitIcon::Close => {
             let c = r.center();
