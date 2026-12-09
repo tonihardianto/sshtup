@@ -529,7 +529,7 @@ impl Chat {
 }
 
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
-fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<PanelAct>) {
+fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
         match seg {
             ai::Seg::Text(t) => {
@@ -537,9 +537,11 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<P
             }
             ai::Seg::Code { text: cmd, closed } => {
                 egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    // the frame's own margin is added outside this width
+                    ui.set_width(ui.available_width() - 16.0);
                     ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.0)).wrap().selectable(true));
-                    if !closed {
+                    // where the assistant can run commands, the Run card is the control, not Insert and Copy
+                    if !closed || agent {
                         return;
                     }
                     ui.horizontal(|ui| {
@@ -620,16 +622,16 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                     });
                 } else if m.user {
                     egui::Frame::new().fill(crate::ui::BG_WINDOW().lerp_to_gamma(crate::ui::BLUE(), 0.28)).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.set_width(ui.available_width() - 16.0);
                         ui.add(egui::Label::new(RichText::new(&m.text).size(12.5)).wrap().selectable(true));
                     });
                 } else {
-                    render_reply(ui, &m.text, bracketed, &mut acts);
+                    render_reply(ui, &m.text, bracketed, matches!(mode, AiMode::Ask | AiMode::Dwyor), &mut acts);
                 }
                 ui.add_space(4.0);
             }
             if chat.job.is_some() {
-                render_reply(ui, &chat.reply, bracketed, &mut acts);
+                render_reply(ui, &chat.reply, bracketed, matches!(mode, AiMode::Ask | AiMode::Dwyor), &mut acts);
                 // the text itself shows it is working; the spinner is only for the wait before the first word
                 if chat.reply.is_empty() {
                     ui.spinner();
@@ -637,7 +639,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             }
             if let Some((cmd, why)) = &chat.agent.pending {
                 egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::AMBER())).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width(ui.available_width() - 18.0);
                     let head = if why.is_empty() { "Run this command?".to_string() } else { format!("Needs your approval: {why}") };
                     ui.label(RichText::new(head).size(12.0).color(crate::ui::AMBER()));
                     ui.add(egui::Label::new(RichText::new(cmd).monospace().size(12.0)).wrap().selectable(true));
