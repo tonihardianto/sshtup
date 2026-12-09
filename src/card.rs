@@ -122,7 +122,11 @@ pub fn session_card(ctx: &egui::Context, area: Rect, pinned: &mut bool, c: &Card
     // was the pointer on the card in the last frame? (the card's size depends on the answer, so use the old rect)
     let last: Option<Rect> = ctx.data(|d| d.get_temp(id));
     let hover = last.zip(ctx.pointer_hover_pos()).map(|(r, p)| r.expand(4.0).contains(p)).unwrap_or(false);
-    let open = *pinned || hover || !c.alive || egui::Popup::is_any_open(ctx);
+    // an open menu keeps the card open only if the card was open already (its own Snippets menu); a menu from
+    // elsewhere, like a tab's right-click menu, must not open it
+    let was_open: bool = ctx.data(|d| d.get_temp(id.with("open"))).unwrap_or(false);
+    let open = *pinned || hover || !c.alive || (was_open && egui::Popup::is_any_open(ctx));
+    ctx.data_mut(|d| d.insert_temp(id.with("open"), open));
 
     let resp = egui::Area::new(id)
         .order(egui::Order::Foreground)
