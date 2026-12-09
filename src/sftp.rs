@@ -501,7 +501,8 @@ fn output_within(mut c: Command, limit: Option<std::time::Duration>) -> std::io:
     child.wait_with_output().map(Some)
 }
 
-pub(crate) fn run_ssh_within(cfg: &RemoteCfg, script: &str, limit: Option<std::time::Duration>) -> Result<String, String> {
+/// The ssh command that runs `script` on the host through a shell.
+fn ssh_command(cfg: &RemoteCfg, script: &str) -> Command {
     let mut c = Command::new("ssh");
     c.args(&cfg.opts);
     if cfg.port != DEFAULT_SSH_PORT {
@@ -509,6 +510,86 @@ pub(crate) fn run_ssh_within(cfg: &RemoteCfg, script: &str, limit: Option<std::t
     }
     c.arg("--").arg(&cfg.target).arg(format!("sh -c {}", q(script)));
     apply_env(&mut c, cfg);
+    c
+}
+
+/// How a command ended. `out` holds stdout and stderr together, as they came, up to 1 MB.
+#[derive(Debug)]
+pub struct RunResult {
+    pub code: Option<i32>,
+    pub out: String,
+    pub timed_out: bool,
+    pub stopped: bool,
+}
+
+const CAPTURE_CAP: usize = 1_000_000;
+
+/// Runs `c` until it ends, `limit` passes or `stop` is set, and keeps what it printed.
+/// shortcut: stopping kills the local process (ssh); a command already started on the host may carry on there. Upgrade with a tty or a remote kill when that matters.
+pub(crate) fn capture(mut c: Command, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> std::io::Result<RunResult> {
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let readers: Vec<_> = [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)]
+        .into_iter()
+        .flatten()
+        .map(|mut p| {
+            let buf = buf.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                // keep reading after the cap so the command never blocks on a full pipe
+                while let Ok(n) = p.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut b) = buf.lock() {
+                        let room = CAPTURE_CAP.saturating_sub(b.len());
+                        b.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                }
+            })
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let (mut code, mut timed_out, mut stopped) = (None, false, false);
+    loop {
+        if let Some(st) = child.try_wait()? {
+            code = st.code();
+            break;
+        }
+        if stop.load(Ordering::SeqCst) || start.elapsed() >= limit {
+            (stopped, timed_out) = (stop.load(Ordering::SeqCst), !stop.load(Ordering::SeqCst));
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // a process left behind can hold the pipes open: wait a moment for the readers, not for ever
+    let wait = std::time::Instant::now();
+    while readers.iter().any(|r| !r.is_finished()) && wait.elapsed() < std::time::Duration::from_millis(500) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = String::from_utf8_lossy(&buf.lock().map(|b| b.clone()).unwrap_or_default()).to_string();
+    Ok(RunResult { code, out, timed_out, stopped })
+}
+
+/// Runs a command on the host through the shared ssh connection. `Err` only when ssh cannot start; a failed
+/// login comes back as a non-zero code with ssh's message in `out`.
+pub(crate) fn run_remote_capture(cfg: &RemoteCfg, cmd: &str, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> Result<RunResult, String> {
+    capture(ssh_command(cfg, cmd), limit, stop).map_err(|e| format!("Cannot run ssh: {e}"))
+}
+
+/// Runs a command on this computer through `sh -c`.
+pub(crate) fn run_local_capture(cmd: &str, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> Result<RunResult, String> {
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(cmd);
+    capture(c, limit, stop).map_err(|e| format!("Cannot run sh: {e}"))
+}
+
+pub(crate) fn run_ssh_within(cfg: &RemoteCfg, script: &str, limit: Option<std::time::Duration>) -> Result<String, String> {
+    let mut c = ssh_command(cfg, script);
     c.stdin(Stdio::null());
     let out = output_within(c, limit).map_err(|e| format!("Cannot run ssh: {}", e))?.ok_or("No answer from the host")?;
     if out.status.success() {
@@ -2522,6 +2603,49 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    mod capture_tests {
+        use super::super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        fn sh(cmd: &str, ms: u64, stop: &AtomicBool) -> RunResult {
+            run_local_capture(cmd, Duration::from_millis(ms), stop).unwrap()
+        }
+
+        #[test]
+        fn captures_output_and_exit_code() {
+            let r = sh("echo hi; echo err >&2; exit 3", 5000, &AtomicBool::new(false));
+            assert_eq!(r.code, Some(3));
+            assert!(r.out.contains("hi") && r.out.contains("err") && !r.timed_out && !r.stopped, "{r:?}");
+        }
+
+        #[test]
+        fn timeout_kills_the_command() {
+            let t = Instant::now();
+            let r = sh("sleep 5", 300, &AtomicBool::new(false));
+            assert!(r.timed_out && r.code.is_none() && t.elapsed() < Duration::from_secs(2), "{r:?}");
+        }
+
+        #[test]
+        fn stop_kills_the_command() {
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                s2.store(true, Ordering::SeqCst);
+            });
+            let t = Instant::now();
+            let r = sh("sleep 5", 60_000, &stop);
+            assert!(r.stopped && t.elapsed() < Duration::from_secs(2), "{r:?}");
+        }
+
+        #[test]
+        fn big_output_is_capped() {
+            let r = sh("yes | head -c 3000000", 20_000, &AtomicBool::new(false));
+            assert!(r.out.len() <= 1_000_000 && r.code == Some(0), "{} {:?}", r.out.len(), r.code);
+        }
+    }
+
     #[test]
     fn auth_failure_of_a_jump_host_is_the_error_shown() {
         let err = b"me@jump: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535\n";
