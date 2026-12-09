@@ -1030,7 +1030,9 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 });
             });
         });
-        chat.composer_h = ui.min_rect().bottom() - composer_top;
+        // the cursor, not min_rect: the panel is stretched to its full height, so min_rect would count the gap
+        // below the box and the box would creep up a little more every frame
+        chat.composer_h = ui.cursor().top() - composer_top;
         if go && !busy && (!chat.input.trim().is_empty() || chat.attach.is_some()) {
             if warned {
                 chat.send(cfg, &ctx);
