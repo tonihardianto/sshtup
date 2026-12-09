@@ -254,6 +254,8 @@ pub struct Chat {
     agent: AgentState,
     /// A switch to Ask or DWYOR waiting for the person to confirm.
     confirm_mode: Option<AiMode>,
+    /// Which attach button filled `attach`: Some(true) the last lines, Some(false) the selection.
+    attach_recent: Option<bool>,
     /// Something to tell the person that is not a model reply (the step limit, a stopped command).
     note: Option<String>,
     /// This task's log file, made when the first command runs.
@@ -531,6 +533,29 @@ impl Chat {
     }
 }
 
+/// A small square icon button for a command row; `accent` tints it blue (the main action).
+pub(crate) fn cmd_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, enabled: bool, tip: &str, accent: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let hot = enabled && resp.hovered();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let blue = crate::ui::BLUE();
+    let fill = match (accent && enabled, hot) {
+        (true, true) => Some(blue.gamma_multiply(0.45)),
+        (true, false) => Some(blue.gamma_multiply(0.22)),
+        (false, true) => Some(crate::ui::CARD_HOVER()),
+        _ => None,
+    };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, 8.0, f);
+    }
+    let col = if !enabled { MUTED().linear_multiply(0.45) } else if accent { egui::Color32::from_rgb(0x8d, 0xb8, 0xff) } else if hot { crate::ui::TEXT() } else { MUTED() };
+    crate::icons::paint(ui.painter(), rect.center(), 15.0, icon, col);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    resp.on_hover_text(tip)
+}
+
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
 fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
@@ -539,28 +564,37 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                 ui.add(egui::Label::new(RichText::new(t).size(12.5)).wrap().selectable(true));
             }
             ai::Seg::Code { text: cmd, closed } => {
-                egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(6).inner_margin(8).show(ui, |ui| {
+                egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     // the frame's own margin is added outside this width
-                    ui.set_width(ui.available_width() - 16.0);
-                    ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.0)).wrap().selectable(true));
-                    if !closed {
-                        return;
-                    }
-                    ui.horizontal(|ui| {
-                        use crate::icons::Icon;
-                        // where the assistant can run commands, the Run card is the control, not Insert and Copy
-                        if !agent {
-                            let bytes = ai::insert_bytes(&cmd, bracketed);
-                            let tip = if bytes.is_some() { "Insert into the terminal (nothing runs until you press Enter)" } else { "This shell cannot take several lines at once: copy it instead" };
-                            if crate::sftp::icon_btn(ui, Icon::Terminal, bytes.is_some(), tip).clicked() {
-                                acts.extend(bytes.map(PanelAct::Insert));
-                            }
-                            if crate::sftp::icon_btn(ui, Icon::Copy, true, "Copy").clicked() {
-                                acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
-                            }
-                        }
-                        if crate::sftp::icon_btn(ui, Icon::Snippet, true, "Add to snippets").clicked() {
-                            acts.push(PanelAct::AddSnippet(ai::copy_text(&cmd)));
+                    ui.set_width(ui.available_width() - 18.0);
+                    use crate::icons::Icon;
+                    // where the assistant can run commands, the Run card is the control, not Insert and Copy
+                    let n = if !closed { 0 } else if agent { 1 } else { 3 };
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("$").monospace().size(12.5).color(MUTED()));
+                        let w = (ui.available_width() - n as f32 * 34.0).max(40.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(w);
+                            ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.5)).wrap().selectable(true));
+                        });
+                        if closed {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                // right to left: the last one added sits leftmost, so add them in reverse
+                                if crate::ai_panel::cmd_icon(ui, Icon::Snippet, true, "Add to snippets", false).clicked() {
+                                    acts.push(PanelAct::AddSnippet(ai::copy_text(&cmd)));
+                                }
+                                if !agent {
+                                    if crate::ai_panel::cmd_icon(ui, Icon::Copy, true, "Copy", false).clicked() {
+                                        acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
+                                    }
+                                    let bytes = ai::insert_bytes(&cmd, bracketed);
+                                    let tip = if bytes.is_some() { "Insert into the terminal (nothing runs until you press Enter)" } else { "This shell cannot take several lines at once: copy it instead" };
+                                    if crate::ai_panel::cmd_icon(ui, Icon::Terminal, bytes.is_some(), tip, true).clicked() {
+                                        acts.extend(bytes.map(PanelAct::Insert));
+                                    }
+                                }
+                            });
                         }
                     });
                 });
@@ -615,9 +649,13 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         });
         if ready.is_ok() {
             // its own line, cut short when the panel is narrow
-            ui.add(egui::Label::new(RichText::new(&cfg.model).size(11.5).color(MUTED())).truncate());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, crate::ui::GREEN());
+                ui.add(egui::Label::new(RichText::new(&cfg.model).monospace().size(11.5).color(MUTED())).truncate());
+            });
         }
-        let bottom = if chat.attach.is_some() { 220.0 } else { 110.0 };
+        let bottom = if chat.attach.is_some() { 330.0 } else { 190.0 };
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height((ui.available_height() - bottom).max(80.0)).show(ui, |ui| {
             if chat.msgs.is_empty() && chat.job.is_none() {
                 note(ui, "Ask about this server. Attach the selected text or the last lines of the terminal when the question is about them.");
@@ -632,9 +670,24 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         ui.add(egui::Label::new(RichText::new(&m.text).monospace().size(11.0)).wrap().selectable(true));
                     });
                 } else if m.user {
-                    egui::Frame::new().fill(crate::ui::BG_WINDOW().lerp_to_gamma(crate::ui::BLUE(), 0.28)).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                        ui.set_width(ui.available_width() - 16.0);
-                        ui.add(egui::Label::new(RichText::new(&m.text).size(12.5)).wrap().selectable(true));
+                    // the attached terminal text is shown as a small label, the question as a bubble on the right
+                    let (q, attached) = match m.text.split_once("\n\nTerminal output:\n") {
+                        Some((q, rest)) => (q.to_string(), Some(rest.lines().count().saturating_sub(2))),
+                        None => (m.text.clone(), None),
+                    };
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        if let Some(n) = attached {
+                            egui::Frame::new().stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+                                ui.label(RichText::new(format!("Terminal output · {n} lines")).size(11.5).color(MUTED()));
+                            });
+                        }
+                        if !q.trim().is_empty() {
+                            let maxw = (ui.available_width() * 0.85).max(80.0);
+                            egui::Frame::new().fill(egui::Color32::from_rgb(0x2b, 0x4f, 0xa8)).corner_radius(egui::CornerRadius { nw: 14, ne: 14, sw: 14, se: 4 }).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                                ui.set_max_width(maxw - 24.0);
+                                ui.add(egui::Label::new(RichText::new(&q).size(12.5).color(egui::Color32::WHITE)).wrap().selectable(true));
+                            });
+                        }
                     });
                 } else {
                     render_reply(ui, &m.text, bracketed, matches!(mode, AiMode::Ask | AiMode::Dwyor), &mut acts);
@@ -738,43 +791,73 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             }
         }
         let busy = chat.job.is_some() || chat.agent.running.is_some() || chat.agent.pending.is_some();
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                // two equal buttons that share the row, whatever the panel width
-                let w = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
-                let btn = |t: String| egui::Button::new(RichText::new(t).size(12.0)).corner_radius(6).min_size(egui::vec2(w, 26.0));
-                if ui.add(btn("Attach selection".into())).on_hover_text("Send the text selected in the terminal with your question").clicked() {
-                    let t = grab(Grab::Selection);
-                    if t.trim().is_empty() {
-                        chat.error = Some("Nothing is selected in the terminal".into());
-                    } else {
-                        chat.attach = Some(t);
-                    }
-                }
-                if ui.add(btn(format!("Last {RECENT_LINES} lines"))).on_hover_text("Send the last lines shown in the terminal with your question").clicked() {
-                    chat.attach = Some(grab(Grab::Recent));
-                }
-            });
-        });
         let mut go = false;
-        ui.horizontal(|ui| {
-            // the box and the button fill the row exactly, so its right edge lines up with the buttons above
-            let bw = 64.0;
-            let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(60.0);
-            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut chat.input).hint_text("Ask about this server").desired_width(w).margin(egui::vec2(8.0, 7.0)));
-            go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let (label, fill) = if busy { ("Stop", None) } else { ("Send", Some(crate::ui::BLUE())) };
-            let mut b = egui::Button::new(RichText::new(label).size(12.5).strong().color(if busy { ui.visuals().text_color() } else { egui::Color32::WHITE })).corner_radius(6);
-            if let Some(f) = fill {
-                b = b.fill(f).stroke(egui::Stroke::NONE);
+        let input_id = egui::Id::new("ai-input");
+        let focused = ui.memory(|m| m.has_focus(input_id));
+        let ring = if focused { crate::ui::BLUE() } else { crate::ui::BORDER() };
+        // one rounded box: attach chips, the question, and the send button
+        egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, ring)).corner_radius(14).inner_margin(egui::Margin::symmetric(10, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width() - 2.0);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
+                        let blue = crate::ui::BLUE();
+                        let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(0.0, 26.0));
+                        b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
+                        ui.add(b).on_hover_text(tip).clicked()
+                    };
+                    if chip(ui, "Attach selection".into(), chat.attach_recent == Some(false) && chat.attach.is_some(), "Send the text selected in the terminal with your question") {
+                        let t = grab(Grab::Selection);
+                        if t.trim().is_empty() {
+                            chat.error = Some("Nothing is selected in the terminal".into());
+                        } else {
+                            chat.attach = Some(t);
+                            chat.attach_recent = Some(false);
+                        }
+                    }
+                    if chip(ui, format!("Last {RECENT_LINES} lines"), chat.attach_recent == Some(true) && chat.attach.is_some(), "Send the last lines shown in the terminal with your question") {
+                        chat.attach = Some(grab(Grab::Recent));
+                        chat.attach_recent = Some(true);
+                    }
+                });
+            });
+            // Enter sends, Shift+Enter is a new line: take the key before the box sees it
+            if focused && !busy && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                go = true;
             }
-            if ui.add_sized([bw, 32.0], b).clicked() {
-                if busy {
-                    chat.stop();
-                } else {
-                    go = true;
-                }
-            }
+            let w = ui.available_width();
+            ui.add_enabled(!busy, egui::TextEdit::multiline(&mut chat.input).id(input_id).frame(egui::Frame::NONE).hint_text("Ask about this server").desired_rows(2).desired_width(w).margin(egui::Vec2::ZERO));
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new("Enter sends · Shift+Enter new line").size(11.0).color(MUTED())).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can = busy || !chat.input.trim().is_empty() || chat.attach.is_some();
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+                    let blue = crate::ui::BLUE();
+                    let painter = ui.painter();
+                    if busy {
+                        painter.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, crate::ui::BORDER()), egui::StrokeKind::Inside);
+                        painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 3.0, crate::ui::TEXT());
+                    } else {
+                        let fill = if !can { blue.gamma_multiply(0.35) } else if resp.hovered() { blue.gamma_multiply(1.15) } else { blue };
+                        painter.rect_filled(rect, 10.0, fill);
+                        let st = egui::Stroke::new(2.0, egui::Color32::WHITE);
+                        let c = rect.center();
+                        painter.line_segment([c + egui::vec2(0.0, 7.0), c + egui::vec2(0.0, -7.0)], st);
+                        painter.line_segment([c + egui::vec2(-6.0, -1.0), c + egui::vec2(0.0, -7.0)], st);
+                        painter.line_segment([c + egui::vec2(6.0, -1.0), c + egui::vec2(0.0, -7.0)], st);
+                    }
+                    let resp = resp.on_hover_text(if busy { "Stop" } else { "Send" });
+                    if resp.clicked() {
+                        if busy {
+                            chat.stop();
+                        } else if can {
+                            go = true;
+                        }
+                    }
+                });
+            });
         });
         if go && !busy && (!chat.input.trim().is_empty() || chat.attach.is_some()) {
             if warned {
