@@ -971,10 +971,12 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             ui.add_enabled_ui(!busy, |ui| {
                 // two equal buttons that share the whole row
                 let cw = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
+                // plain buttons in the normal button colours, slightly rounded; the one in use has a blue edge
                 let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
-                    let blue = crate::ui::BLUE();
-                    let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(cw, 26.0));
-                    b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
+                    let mut b = egui::Button::new(RichText::new(label).size(12.0)).corner_radius(6).min_size(egui::vec2(cw, 28.0));
+                    if on {
+                        b = b.stroke(egui::Stroke::new(1.0, crate::ui::BLUE()));
+                    }
                     ui.add(b).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                 };
                 if chip(ui, "Attach selection".into(), chat.attach_recent == Some(false) && chat.attach.is_some(), "Send the text selected in the terminal with your question") {
