@@ -1290,9 +1290,20 @@ ui.horizontal(|ui| {
             return self.terminal_panes(ui, id);
         };
         let full = ui.available_rect_before_wrap();
-        let pw = (full.width() * 0.4).min(380.0);
+        let max_w = (full.width() * 0.7).max(260.0);
+        let pw = self.tabs[idx].ai.as_ref().and_then(|c| c.width).unwrap_or_else(|| (full.width() * 0.4).min(380.0)).clamp(260.0, max_w);
         let x = full.right() - pw;
         ui.allocate_rect(full, egui::Sense::hover());
+        // drag the divider to resize the panel
+        let grip = ui.interact(egui::Rect::from_x_y_ranges((x - 4.0)..=(x + 3.0), full.y_range()), egui::Id::new(("ai-grip", id)), egui::Sense::drag());
+        if grip.hovered() || grip.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if grip.dragged() {
+            if let Some(c) = self.tabs[idx].ai.as_mut() {
+                c.width = Some((pw - grip.drag_delta().x).clamp(260.0, max_w));
+            }
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(full.min, Pos2::new(x - 1.0, full.bottom()))), |ui| self.terminal_panes(ui, id));
         ui.painter().vline(x - 0.5, full.y_range(), egui::Stroke::new(1.0, BORDER()));
         // the pane that has the keys is the one a command goes into

@@ -232,6 +232,8 @@ impl App {
 /// The conversation in one terminal tab. Gone when the tab closes; dropping it stops a running reply.
 #[derive(Default)]
 pub struct Chat {
+    /// Panel width the person dragged it to; None until then.
+    pub width: Option<f32>,
     pub msgs: Vec<Msg>,
     pub input: String,
     /// Terminal text to send with the next question, shown (and editable) first.
