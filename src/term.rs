@@ -543,6 +543,52 @@ fn max_back(sess: &PtySession) -> usize {
     max
 }
 
+/// The last `n` lines of the terminal, scrollback included, without trailing blank lines.
+/// Leaves the view scrolled where it was.
+pub fn recent_lines(p: &mut Parser, n: usize) -> String {
+    let keep = p.screen().scrollback();
+    p.screen_mut().set_scrollback(usize::MAX);
+    let max = p.screen().scrollback();
+    let (rows, cols) = {
+        let (r, c) = p.screen().size();
+        (r.get() as usize, c.get())
+    };
+    let total = max + rows;
+    // a screen's worth more than asked, so blank lines at the bottom do not eat into the count
+    let start = total.saturating_sub(n + rows);
+    let mut lines: Vec<String> = vec![String::new(); total - start];
+    let mut off = 0usize;
+    loop {
+        p.screen_mut().set_scrollback(off);
+        let top = max - off.min(max);
+        for (r, text) in p.screen().rows(0, cols).enumerate() {
+            if let Some(slot) = (top + r).checked_sub(start).and_then(|i| lines.get_mut(i)) {
+                *slot = text.trim_end().to_string();
+            }
+        }
+        if off >= max || top <= start {
+            break;
+        }
+        off = (off + rows).min(max);
+    }
+    p.screen_mut().set_scrollback(keep);
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let from = lines.len().saturating_sub(n);
+    lines[from..].join("\n")
+}
+
+/// The last lines of a session, for the AI panel.
+pub fn recent_text(sess: &PtySession, n: usize) -> String {
+    sess.parser.lock().map(|mut p| recent_lines(&mut p, n)).unwrap_or_default()
+}
+
+/// Whether the program in the terminal asked for bracketed paste.
+pub fn bracketed(sess: &PtySession) -> bool {
+    sess.parser.lock().map(|p| p.screen().bracketed_paste()).unwrap_or(false)
+}
+
 /// Looks for `query` in every line (smart case: capitals in the query make it case sensitive).
 fn scan(sess: &PtySession, query: &str) -> Vec<(usize, u16, u16)> {
     let fold = query == query.to_lowercase();
@@ -1166,7 +1212,7 @@ fn paste(sess: &PtySession, t: &str) {
     sess.write(t.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
 }
 
-fn selection_text(sess: &PtySession, st: &TermViewState) -> Option<String> {
+pub(crate) fn selection_text(sess: &PtySession, st: &TermViewState) -> Option<String> {
     let (a, b) = st.selection?;
     let (a, b) = if (a.0, a.1) <= (b.0, b.1) { (a, b) } else { (b, a) };
     let p = sess.parser.lock().ok()?;
@@ -1467,5 +1513,24 @@ mod title_tests {
         assert_eq!(p.callbacks().text, "~ projects");
         p.process(b"\x1b]0;\x07");
         assert_eq!(p.callbacks().text, "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_text_keeps_the_last_lines() {
+        let n = |v| std::num::NonZeroU16::new(v).unwrap();
+        let mut p = super::Parser::new_with_callbacks(n(5), n(20), 1000, Default::default());
+        let text: String = (1..=150).map(|n| format!("{n}\r\n")).collect();
+        p.process(text.as_bytes());
+        p.screen_mut().set_scrollback(7);
+        let got = recent_lines(&mut p, 100);
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!((lines.len(), lines[0], lines[99]), (100, "51", "150"));
+        assert_eq!(p.screen().scrollback(), 7); // the view is left where it was
+        assert_eq!(recent_lines(&mut super::Parser::new_with_callbacks(n(5), n(20), 0, Default::default()), 100), "");
     }
 }

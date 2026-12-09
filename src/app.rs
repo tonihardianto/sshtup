@@ -117,6 +117,8 @@ pub struct TermTab {
     pub pane_of: Option<u64>,
     /// A second terminal shown beside (or below) this one.
     pub split: Option<Split>,
+    /// The AI panel on the right, with this tab's conversation.
+    pub ai: Option<crate::ai_panel::Chat>,
 }
 
 /// A tab cut in two: the tab's own terminal and a second one.
@@ -556,7 +558,7 @@ impl App {
             Ok(sess) => {
                 let id = self.next_tab;
                 self.next_tab += 1;
-                self.tabs.push(TermTab { id, title: spec.title.clone(), sess, view: TermViewState::default(), reconnect_at: None, focus_next: true, card_pinned: false, ready: false, pw_text: String::new(), pw_remember: false, bell_seen: 0, bell_flash: None, pane_of: None, split: None });
+                self.tabs.push(TermTab { id, title: spec.title.clone(), sess, view: TermViewState::default(), reconnect_at: None, focus_next: true, card_pinned: false, ready: false, pw_text: String::new(), pw_remember: false, bell_seen: 0, bell_flash: None, pane_of: None, split: None, ai: None });
                 self.active = Some(id);
             }
             Err(e) => self.notify(format!("Could not start: {}", e), RED()),
@@ -639,7 +641,7 @@ impl App {
             Ok(sess) => {
                 let second = self.next_tab;
                 self.next_tab += 1;
-                self.tabs.push(TermTab { id: second, title: spec.title.clone(), sess, view: TermViewState::default(), reconnect_at: None, focus_next: true, card_pinned: false, ready: false, pw_text: String::new(), pw_remember: false, bell_seen: 0, bell_flash: None, pane_of: Some(id), split: None });
+                self.tabs.push(TermTab { id: second, title: spec.title.clone(), sess, view: TermViewState::default(), reconnect_at: None, focus_next: true, card_pinned: false, ready: false, pw_text: String::new(), pw_remember: false, bell_seen: 0, bell_flash: None, pane_of: Some(id), split: None, ai: None });
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.split = Some(Split { second, side_by_side, ratio: 0.5, second_focused: true });
                 }
@@ -771,6 +773,7 @@ impl App {
         let mut to_open_local = false;
         let mut split_req: Option<(u64, Option<bool>)> = None;
         let mut search_req: Option<u64> = None;
+        let mut ai_req: Option<u64> = None;
         let dup = std::cell::Cell::new(None::<u64>);
         let mut collab_act: Option<(u64, crate::collab::CollabAct)> = None;
         // macOS draws the window buttons on top of this strip: keep the tabs clear of them
@@ -817,6 +820,10 @@ ui.horizontal(|ui| {
                             if split_button(ui, SplitIcon::Search, if cfg!(target_os = "macos") { "Find (Cmd+F)" } else { "Find (Ctrl+Shift+F)" }).clicked() {
                                 let target = split.filter(|s| s.second_focused).map(|s| s.second).unwrap_or(id);
                                 search_req = Some(target);
+                            }
+                            let guest = self.tabs.iter().find(|t| t.id == id).is_some_and(|t| t.sess.spec.is_guest());
+                            if !guest && split_button(ui, SplitIcon::Assistant, "AI assistant").clicked() {
+                                ai_req = Some(id);
                             }
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -890,6 +897,9 @@ ui.horizontal(|ui| {
         }
         if let Some(id) = dup.get() {
             self.duplicate_tab(id);
+        }
+        if let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == ai_req) {
+            t.ai = if t.ai.is_some() { None } else { Some(Default::default()) };
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == search_req) {
             t.view.search.get_or_insert_with(Default::default).focus_input = true;
@@ -1254,7 +1264,74 @@ ui.horizontal(|ui| {
     }
 
     /// The tab's terminal, or both terminals when the tab is split.
+    /// Why the AI panel cannot send from a terminal to this host, if it cannot.
+    fn ai_ready(&self, host: Option<u64>) -> Result<(), String> {
+        let c = &self.vault.settings.ai;
+        if c.provider.is_empty() {
+            return Err("Choose an AI provider first.".into());
+        }
+        crate::ai::check_base_url(&c.base_url)?;
+        // a custom address may be a model that takes no key; the provider says so if it wants one
+        if crate::ai::needs_key(c) && c.provider != "Custom" && c.api_key.trim().is_empty() {
+            return Err("Add the API key first.".into());
+        }
+        if c.model.trim().is_empty() {
+            return Err("Choose a model first.".into());
+        }
+        if host.is_some_and(|h| self.vault.settings.ai_blocked.contains(&h)) {
+            return Err("The AI assistant is off for this host.".into());
+        }
+        Ok(())
+    }
+
+    /// The terminal (and its split), with the AI panel on the right when it is open.
     fn terminal_area(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id && t.ai.is_some()) else {
+            return self.terminal_panes(ui, id);
+        };
+        let full = ui.available_rect_before_wrap();
+        let pw = (full.width() * 0.4).min(380.0);
+        let x = full.right() - pw;
+        ui.allocate_rect(full, egui::Sense::hover());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(full.min, Pos2::new(x - 1.0, full.bottom()))), |ui| self.terminal_panes(ui, id));
+        ui.painter().vline(x - 0.5, full.y_range(), egui::Stroke::new(1.0, BORDER()));
+        // the pane that has the keys is the one a command goes into
+        let target = self.tabs[idx].split.filter(|s| s.second_focused).map(|s| s.second).unwrap_or(id);
+        let ti = self.tabs.iter().position(|t| t.id == target).unwrap_or(idx);
+        let Some(mut chat) = self.tabs[idx].ai.take() else { return };
+        let acts = {
+            let t = &self.tabs[ti];
+            let ready = self.ai_ready(t.sess.spec.host_id);
+            let grab = |g: crate::ai_panel::Grab| match g {
+                crate::ai_panel::Grab::Selection => crate::term::selection_text(&t.sess, &t.view).unwrap_or_default(),
+                crate::ai_panel::Grab::Recent => crate::term::recent_text(&t.sess, crate::ai_panel::RECENT_LINES),
+            };
+            let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(Pos2::new(x, full.top()), full.max)));
+            crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), grab)
+        };
+        self.tabs[idx].ai = Some(chat);
+        for a in acts {
+            match a {
+                crate::ai_panel::PanelAct::Insert(bytes) => {
+                    self.tabs[ti].sess.write(&bytes);
+                    self.tabs[ti].focus_next = true;
+                }
+                crate::ai_panel::PanelAct::Copy(text) => ui.ctx().copy_text(text),
+                crate::ai_panel::PanelAct::Close => self.tabs[idx].ai = None,
+                crate::ai_panel::PanelAct::Warned => {
+                    self.vault.settings.ai_warned = true;
+                    self.dirty = true;
+                }
+                crate::ai_panel::PanelAct::OpenSettings => {
+                    self.screen = Screen::Settings;
+                    self.settings_tab = 5;
+                    self.active = None;
+                }
+            }
+        }
+    }
+
+    fn terminal_panes(&mut self, ui: &mut egui::Ui, id: u64) {
         // keys: Cmd+D splits side by side, Cmd+Shift+D one above the other (Ctrl+Shift+D / Ctrl+Shift+E elsewhere,
         // because Ctrl+D is end-of-file in a shell)
         let req = ui.input_mut(|i| {

@@ -5,6 +5,7 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+- **AI assistant** beside the terminal (the speech bubble at the top right). Choose a provider in Settings > AI: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, or any address that speaks the OpenAI or Anthropic API, with your own key. Ask a question, attach the selected text or the last 100 lines if you want, and press Insert to type a suggested command into the terminal. Nothing runs until you press Enter. The key stays in this computer's vault and is not synced, and the assistant can be turned off per host.
 - While dragging inside a group, the dimmed spot now stays on the card you picked up.
 
 ## 0.5.0

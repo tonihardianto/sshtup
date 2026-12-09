@@ -59,6 +59,7 @@ pub fn check_base_url(url: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+#[derive(Clone)]
 pub struct Msg {
     pub user: bool,
     pub text: String,
@@ -154,21 +155,45 @@ pub fn parse_sse_data(format: &AiFormat, data: &str) -> Option<Delta> {
     }
 }
 
-/// The contents of every fenced block (```), in order. Inline `code` is not a command to insert.
-pub fn code_blocks(text: &str) -> Vec<String> {
+#[derive(Debug, PartialEq)]
+pub enum Seg {
+    Text(String),
+    /// A fenced block (```); `closed` is false while the reply is still writing it.
+    Code { text: String, closed: bool },
+}
+
+/// A reply cut into prose and fenced blocks. Inline `code` stays prose: it is not a command to insert.
+pub fn segments(text: &str) -> Vec<Seg> {
     let mut out = vec![];
-    let mut cur: Option<Vec<&str>> = None;
+    let (mut para, mut code): (Vec<&str>, Option<Vec<&str>>) = (vec![], None);
+    let prose = |para: &mut Vec<&str>, out: &mut Vec<Seg>| {
+        let t = para.join("\n").trim().to_string();
+        if !t.is_empty() {
+            out.push(Seg::Text(t));
+        }
+        para.clear();
+    };
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
-            match cur.take() {
-                Some(lines) => out.push(lines.join("\n").trim_end().to_string()),
-                None => cur = Some(vec![]),
+            match code.take() {
+                Some(lines) => out.push(Seg::Code { text: lines.join("\n").trim_end().to_string(), closed: true }),
+                None => {
+                    prose(&mut para, &mut out);
+                    code = Some(vec![]);
+                }
             }
-        } else if let Some(lines) = &mut cur {
+        } else if let Some(lines) = &mut code {
             lines.push(line);
+        } else {
+            para.push(line);
         }
     }
-    out.into_iter().filter(|b| !b.trim().is_empty()).collect()
+    prose(&mut para, &mut out);
+    if let Some(lines) = code {
+        out.push(Seg::Code { text: lines.join("\n").trim_end().to_string(), closed: false });
+    }
+    out.retain(|s| !matches!(s, Seg::Code { text, .. } if text.trim().is_empty()));
+    out
 }
 
 /// Removes escape sequences and control characters except newlines.
@@ -400,8 +425,9 @@ mod tests {
 
     #[test]
     fn fenced_blocks() {
-        let t = "Try:\n```bash\ndf -h\n```\nor\n```\ndu -sh /var/*\nls\n```\nand `inline` no.";
-        assert_eq!(code_blocks(t), ["df -h", "du -sh /var/*\nls"]);
+        let t = "Try:\n```bash\ndf -h\n```\nor\n```\ndu -sh /var/*\nls\n```\nand `inline` no.\n```\nhalf";
+        let code = |t: &str, closed| Seg::Code { text: t.into(), closed };
+        assert_eq!(segments(t), [Seg::Text("Try:".into()), code("df -h", true), Seg::Text("or".into()), code("du -sh /var/*\nls", true), Seg::Text("and `inline` no.".into()), code("half", false)]);
     }
 
     #[test]

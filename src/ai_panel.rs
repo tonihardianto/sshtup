@@ -198,3 +198,263 @@ impl App {
         }
     }
 }
+
+/// The conversation in one terminal tab. Gone when the tab closes; dropping it stops a running reply.
+#[derive(Default)]
+pub struct Chat {
+    pub msgs: Vec<Msg>,
+    pub input: String,
+    /// Terminal text to send with the next question, shown (and editable) first.
+    pub attach: Option<String>,
+    job: Option<Job>,
+    /// The reply as it streams in.
+    reply: String,
+    /// The question being answered, put back if the provider fails.
+    pending: Option<(String, Option<String>)>,
+    error: Option<String>,
+    /// The "text leaves this computer" notice is showing.
+    confirm: bool,
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        if let Some(j) = &self.job {
+            j.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+pub enum PanelAct {
+    Insert(Vec<u8>),
+    Copy(String),
+    Close,
+    Warned,
+    OpenSettings,
+}
+
+pub enum Grab {
+    Selection,
+    Recent,
+}
+
+pub const RECENT_LINES: usize = 100;
+
+impl Chat {
+    /// Takes in what the provider sent since the last frame.
+    fn poll(&mut self) {
+        let Some(job) = &self.job else { return };
+        let end = loop {
+            match job.rx.try_recv() {
+                Ok(Delta::Text(t)) => self.reply.push_str(&t),
+                Ok(Delta::Done) => break Some(None),
+                Ok(Delta::Error(e)) => break Some(Some(e)),
+                Err(TryRecvError::Empty) => break None,
+                Err(TryRecvError::Disconnected) => break Some(if self.reply.is_empty() { Some("No answer".into()) } else { None }),
+            }
+        };
+        match end {
+            None => {}
+            Some(None) => self.finish(None),
+            Some(Some(e)) => {
+                if self.reply.trim().is_empty() {
+                    // nothing came back: the question goes back in the box to try again
+                    self.msgs.pop();
+                    if let Some((q, a)) = self.pending.take() {
+                        self.input = q;
+                        self.attach = a;
+                    }
+                    self.job = None;
+                } else {
+                    self.finish(Some("(cut short)"));
+                }
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Keeps the reply so far as the model's turn.
+    fn finish(&mut self, note: Option<&str>) {
+        let mut text = std::mem::take(&mut self.reply);
+        if let Some(n) = note {
+            text = format!("{}\n\n{n}", text.trim_end()).trim().to_string();
+        }
+        self.msgs.push(Msg { user: false, text });
+        self.job = None;
+        self.pending = None;
+    }
+
+    fn send(&mut self, cfg: &ai::AiSettings, ctx: &egui::Context) {
+        let q = self.input.trim().to_string();
+        let attach = self.attach.take().filter(|a| !a.trim().is_empty());
+        let mut text = q.clone();
+        if let Some(a) = &attach {
+            text = format!("{}\n\nTerminal output:\n```\n{}\n```", q, a.trim_end()).trim().to_string();
+        }
+        self.pending = Some((q, attach));
+        self.msgs.push(Msg { user: true, text });
+        self.input.clear();
+        self.reply.clear();
+        self.error = None;
+        self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone())));
+    }
+
+    fn stop(&mut self) {
+        if let Some(j) = &self.job {
+            j.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.finish(Some("(stopped)"));
+    }
+}
+
+/// A reply: plain text, and each finished fenced block with Insert and Copy.
+fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<PanelAct>) {
+    for seg in ai::segments(text) {
+        match seg {
+            ai::Seg::Text(t) => {
+                ui.add(egui::Label::new(RichText::new(t).size(12.5)).wrap().selectable(true));
+            }
+            ai::Seg::Code { text: cmd, closed } => {
+                egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(6).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.0)).wrap().selectable(true));
+                    if !closed {
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        let bytes = ai::insert_bytes(&cmd, bracketed);
+                        let r = ui.add_enabled(bytes.is_some(), egui::Button::new(RichText::new("Insert").size(12.0)).corner_radius(6));
+                        let r = r.on_hover_text("Types it into the terminal. Nothing runs until you press Enter.").on_disabled_hover_text("This shell cannot take several lines at once: copy it instead");
+                        if r.clicked() {
+                            acts.extend(bytes.map(PanelAct::Insert));
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Copy").size(12.0)).corner_radius(6)).clicked() {
+                            acts.push(PanelAct::Copy(cmd.clone()));
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
+/// The panel beside the terminal. `ready` says why the AI cannot be used, if it cannot.
+#[allow(clippy::too_many_arguments)]
+pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
+    let mut acts = vec![];
+    chat.poll();
+    let ctx = ui.ctx().clone();
+    egui::Frame::new().fill(crate::ui::CARD()).inner_margin(12).show(ui, |ui| {
+        ui.set_min_size(ui.available_size());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("AI assistant").size(13.5).strong());
+            if ready.is_ok() {
+                ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
+                    acts.push(PanelAct::Close);
+                }
+            });
+        });
+        let bottom = if chat.attach.is_some() { 220.0 } else { 110.0 };
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height((ui.available_height() - bottom).max(80.0)).show(ui, |ui| {
+            if chat.msgs.is_empty() && chat.job.is_none() {
+                note(ui, "Ask about this server. Attach the selected text or the last lines of the terminal when the question is about them.");
+            }
+            for m in &chat.msgs {
+                if m.user {
+                    egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(8).inner_margin(8).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&m.text).size(12.5)).wrap().selectable(true));
+                    });
+                } else {
+                    render_reply(ui, &m.text, bracketed, &mut acts);
+                }
+                ui.add_space(4.0);
+            }
+            if chat.job.is_some() {
+                render_reply(ui, &chat.reply, bracketed, &mut acts);
+                ui.spinner();
+            }
+            if let Some(e) = &chat.error {
+                ui.label(RichText::new(e).size(12.0).color(RED()));
+            }
+        });
+
+        ui.separator();
+        if let Err(why) = &ready {
+            ui.label(RichText::new(why).size(12.0).color(MUTED()));
+            if ui.link(RichText::new("Open Settings > AI").size(12.0)).clicked() {
+                acts.push(PanelAct::OpenSettings);
+            }
+            return;
+        }
+        if chat.confirm {
+            ui.label(RichText::new(format!("What you send goes to {}. Do not send passwords or personal data.", cfg.provider)).size(12.0));
+            ui.horizontal(|ui| {
+                if crate::ui::primary_button(ui, "Send").clicked() {
+                    chat.confirm = false;
+                    acts.push(PanelAct::Warned);
+                    chat.send(cfg, &ctx);
+                }
+                if flat_button(ui, "Cancel").clicked() {
+                    chat.confirm = false;
+                }
+            });
+            return;
+        }
+        if let Some(a) = &mut chat.attach {
+            let mut remove = false;
+            ui.horizontal(|ui| {
+                note(ui, "Sent with your question (you can edit it):");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    remove = ui.small_button("×").on_hover_text("Do not send it").clicked();
+                });
+            });
+            egui::ScrollArea::vertical().id_salt("ai-attach").max_height(110.0).show(ui, |ui| {
+                crate::ui::multiline_box(ui, egui::Id::new("ai-attach-box"), a, "", 4, false);
+            });
+            if remove {
+                chat.attach = None;
+            }
+        }
+        let busy = chat.job.is_some();
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if ui.small_button("Attach selection").clicked() {
+                    let t = grab(Grab::Selection);
+                    if t.trim().is_empty() {
+                        chat.error = Some("Nothing is selected in the terminal".into());
+                    } else {
+                        chat.attach = Some(t);
+                    }
+                }
+                if ui.small_button(format!("Attach last {RECENT_LINES} lines")).clicked() {
+                    chat.attach = Some(grab(Grab::Recent));
+                }
+            });
+        });
+        let mut go = false;
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 70.0;
+            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut chat.input).hint_text("Ask about this server").desired_width(w.max(80.0)).margin(egui::vec2(8.0, 7.0)));
+            go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if busy {
+                if flat_button(ui, "Stop").clicked() {
+                    chat.stop();
+                }
+            } else if crate::ui::primary_button(ui, "Send").clicked() {
+                go = true;
+            }
+        });
+        if go && !busy && (!chat.input.trim().is_empty() || chat.attach.is_some()) {
+            if warned {
+                chat.send(cfg, &ctx);
+            } else {
+                chat.confirm = true;
+            }
+        }
+    });
+    acts
+}
