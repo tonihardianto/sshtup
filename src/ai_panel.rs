@@ -246,6 +246,9 @@ pub struct Chat {
     confirm: bool,
     /// What the panel may do on this host; set every frame from the settings.
     mode: AiMode,
+    /// The host of the terminal in focus now, and the one the running task started on (None = Local).
+    host_now: Option<u64>,
+    task_host: Option<Option<u64>>,
     agent: AgentState,
     /// Something to tell the person that is not a model reply (the step limit, a stopped command).
     note: Option<String>,
@@ -371,7 +374,8 @@ impl Chat {
                 Ok(Delta::Done) => break Some(None),
                 Ok(Delta::Error(e)) => break Some(Some(e)),
                 Err(TryRecvError::Empty) => break None,
-                Err(TryRecvError::Disconnected) => break Some(if self.reply.is_empty() { Some("No answer".into()) } else { None }),
+                // a stream that ended without Done is cut off: whatever command it held is not acted on
+                Err(TryRecvError::Disconnected) => break Some(Some(if self.reply.is_empty() { "No answer".into() } else { "The connection to the provider was lost".into() })),
             }
         };
         match end {
@@ -410,10 +414,36 @@ impl Chat {
 
     /// Sends the model something it did not hear from the person (a command's result, a refusal) and counts a step.
     fn tell(&mut self, text: String, cfg: &ai::AiSettings, ctx: &egui::Context) {
+        if !matches!(self.mode, AiMode::Ask | AiMode::Dwyor) {
+            return;
+        }
         self.agent.steps += 1;
         self.msgs.push(Msg { user: true, text });
         self.reply.clear();
         self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
+    }
+
+    /// Called every frame: drops a waiting or running command once agent mode no longer applies, or the focus
+    /// moved to another host than the one the task started on.
+    fn enforce(&mut self, mode: AiMode, host: Option<u64>) {
+        self.mode = mode;
+        self.host_now = host;
+        let active = self.agent.pending.is_some() || self.agent.running.is_some();
+        let why = if !matches!(mode, AiMode::Ask | AiMode::Dwyor) {
+            Some("Stopped: the assistant may no longer run commands here.")
+        } else if active && self.task_host.is_some_and(|h| h != host) {
+            Some("Stopped: the terminal in focus is on another host than the one this task started on.")
+        } else {
+            None
+        };
+        if let Some(w) = why {
+            if let Some(r) = self.agent.running.take() {
+                r.stop.store(true, AtomicOrd::SeqCst);
+            }
+            if self.agent.pending.take().is_some() || active {
+                self.note = Some(w.into());
+            }
+        }
     }
 
     /// Takes in the result of the running command and passes it on to the model.
@@ -472,8 +502,9 @@ impl Chat {
         self.reply.clear();
         self.error = None;
         self.note = None;
-        // a new question is a new task: the step count starts again
+        // a new question is a new task: the step count starts again, on the host in focus now
         self.agent = AgentState::default();
+        self.task_host = Some(self.host_now);
         self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
     }
 
@@ -486,7 +517,7 @@ impl Chat {
         if let Some(r) = self.agent.running.take() {
             // the result is not wanted any more, so it is not sent to the model
             r.stop.store(true, AtomicOrd::SeqCst);
-            self.note = Some("Stopped. The command was cancelled.".into());
+            self.note = Some("Stopped. Waiting for the command was cancelled here; on a remote host it may still be running.".into());
         }
         if self.agent.pending.take().is_some() {
             self.note = Some("Stopped. The command was not run.".into());
@@ -527,10 +558,10 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<P
 
 /// The panel beside the terminal. `ready` says why the AI cannot be used, if it cannot.
 #[allow(clippy::too_many_arguments)]
-pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
+pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, host: Option<u64>, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
     let mut acts = vec![];
     let ctx = ui.ctx().clone();
-    chat.mode = mode;
+    chat.enforce(mode, host);
     if let Some(reply) = chat.poll() {
         chat.after_reply(&reply, cfg, &ctx, runner);
     }
@@ -741,6 +772,43 @@ mod tests {
     fn suggest_mode_never_runs() {
         assert_eq!(next(AiMode::Suggest, 0, &block("ls")), Next::Done);
         assert_eq!(next(AiMode::Off, 0, &block("ls")), Next::Done);
+    }
+
+    #[test]
+    fn leaving_agent_mode_drops_a_waiting_or_running_command() {
+        let mut c = Chat::default();
+        c.agent.pending = Some(("rm -rf build".into(), "x".into()));
+        c.enforce(AiMode::Suggest, None);
+        assert!(c.agent.pending.is_none());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        c.agent.running = Some(Running { cmd: "ls".into(), rx, stop: stop.clone() });
+        c.enforce(AiMode::Off, None);
+        assert!(c.agent.running.is_none() && stop.load(AtomicOrd::SeqCst));
+    }
+
+    #[test]
+    fn a_task_stops_when_the_focused_host_changes() {
+        let mut c = Chat::default();
+        c.enforce(AiMode::Dwyor, Some(1));
+        c.task_host = Some(Some(1));
+        c.agent.pending = Some(("ls".into(), String::new()));
+        c.enforce(AiMode::Dwyor, Some(1));
+        assert!(c.agent.pending.is_some());
+        c.enforce(AiMode::Dwyor, Some(2));
+        assert!(c.agent.pending.is_none() && c.note.as_deref().is_some_and(|n| n.contains("another host")));
+    }
+
+    #[test]
+    fn a_lost_connection_does_not_run_a_half_reply() {
+        let mut c = Chat::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.msgs.push(Msg { user: true, text: "x".into() });
+        c.job = Some(Job { rx, stop: Arc::new(AtomicBool::new(false)) });
+        tx.send(Delta::Text("```sshtup-run\nls\n```".into())).unwrap();
+        drop(tx);
+        assert_eq!(c.poll(), None);
+        assert!(c.error.is_some());
     }
 
     #[test]

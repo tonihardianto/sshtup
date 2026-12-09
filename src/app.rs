@@ -1304,7 +1304,7 @@ ui.horizontal(|ui| {
             let host = t.sess.spec.host_id;
             let ready = self.ai_ready(host);
             // a guest tab, and the Local terminal on Windows (no `sh`), never run commands
-            let mode = if t.sess.spec.is_guest() || (cfg!(windows) && host.is_none()) {
+            let mode = if t.sess.spec.is_guest() || host == Some(0) || (cfg!(windows) && host.is_none()) {
                 crate::model::AiMode::Suggest.min_with(crate::ai_guard::mode_for(&self.vault.settings, host))
             } else {
                 crate::ai_guard::mode_for(&self.vault.settings, host)
@@ -1333,7 +1333,7 @@ ui.horizontal(|ui| {
                 crate::ai_panel::Grab::Recent => crate::term::recent_text(&t.sess, crate::ai_panel::RECENT_LINES),
             };
             let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(Pos2::new(x, full.top()), full.max)));
-            crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), mode, &runner, grab)
+            crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), mode, host, &runner, grab)
         };
         self.tabs[idx].ai = Some(chat);
         for a in acts {

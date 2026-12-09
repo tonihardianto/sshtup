@@ -525,11 +525,18 @@ pub struct RunResult {
 const CAPTURE_CAP: usize = 1_000_000;
 
 /// Runs `c` until it ends, `limit` passes or `stop` is set, and keeps what it printed.
-/// shortcut: stopping kills the local process (ssh); a command already started on the host may carry on there. Upgrade with a tty or a remote kill when that matters.
+/// shortcut: stopping kills the local process group (ssh and what it started here); a command already started on the host may carry on there. Upgrade with a tty or a remote kill when that matters.
 pub(crate) fn capture(mut c: Command, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> std::io::Result<RunResult> {
     use std::io::Read;
     use std::sync::atomic::Ordering;
+    // its own process group, so stopping it also stops what it started
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let pid = child.id();
     let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let readers: Vec<_> = [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)]
         .into_iter()
@@ -554,12 +561,14 @@ pub(crate) fn capture(mut c: Command, limit: std::time::Duration, stop: &std::sy
     let start = std::time::Instant::now();
     let (mut code, mut timed_out, mut stopped) = (None, false, false);
     loop {
-        if let Some(st) = child.try_wait()? {
+        if let Some(st) = child.try_wait().map_err(|e| { let _ = child.kill(); e })? {
             code = st.code();
             break;
         }
         if stop.load(Ordering::SeqCst) || start.elapsed() >= limit {
             (stopped, timed_out) = (stop.load(Ordering::SeqCst), !stop.load(Ordering::SeqCst));
+            #[cfg(unix)]
+            let _ = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status();
             let _ = child.kill();
             let _ = child.wait();
             break;
@@ -578,7 +587,11 @@ pub(crate) fn capture(mut c: Command, limit: std::time::Duration, stop: &std::sy
 /// Runs a command on the host through the shared ssh connection. `Err` only when ssh cannot start; a failed
 /// login comes back as a non-zero code with ssh's message in `out`.
 pub(crate) fn run_remote_capture(cfg: &RemoteCfg, cmd: &str, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> Result<RunResult, String> {
-    capture(ssh_command(cfg, cmd), limit, stop).map_err(|e| format!("Cannot run ssh: {e}"))
+    // never the stored password: a command rides an open connection or a key, and otherwise fails
+    let mut c = cfg.clone();
+    c.secret.clear();
+    c.opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+    capture(ssh_command(&c, cmd), limit, stop).map_err(|e| format!("Cannot run ssh: {e}"))
 }
 
 /// Runs a command on this computer through `sh -c`.
@@ -2637,6 +2650,15 @@ mod tests {
             let t = Instant::now();
             let r = sh("sleep 5", 60_000, &stop);
             assert!(r.stopped && t.elapsed() < Duration::from_secs(2), "{r:?}");
+        }
+
+        #[test]
+        fn timeout_kills_what_the_command_started() {
+            let r = sh("sh -c 'sleep 31.7; true'; true", 300, &AtomicBool::new(false));
+            assert!(r.timed_out);
+            std::thread::sleep(Duration::from_millis(300));
+            let left = std::process::Command::new("pgrep").args(["-f", "sleep 31.7"]).output().unwrap();
+            assert!(left.stdout.is_empty(), "still running: {}", String::from_utf8_lossy(&left.stdout));
         }
 
         #[test]
