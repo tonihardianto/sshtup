@@ -644,7 +644,6 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                 let n_lines = cmd.lines().count().max(1);
                 code_block(ui, &cmd, closed, bracketed, agent, n_lines, acts);
             }
-            }
         }
     }
 }
