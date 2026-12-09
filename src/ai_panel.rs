@@ -967,11 +967,13 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         let focused = ui.memory(|m| m.has_focus(input_id));
         let ring = if focused { crate::ui::BLUE() } else { crate::ui::BORDER() };
         // the attach buttons sit above the box, not in it
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
+                // two equal buttons that share the whole row
+                let cw = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
                 let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
                     let blue = crate::ui::BLUE();
-                    let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(0.0, 26.0));
+                    let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(cw, 26.0));
                     b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
                     ui.add(b).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                 };
