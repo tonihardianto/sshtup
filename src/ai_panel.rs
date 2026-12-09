@@ -254,6 +254,8 @@ pub struct Chat {
     agent: AgentState,
     /// A switch to Ask or DWYOR waiting for the person to confirm.
     confirm_mode: Option<AiMode>,
+    /// "New chat" waiting for the person to confirm.
+    confirm_clear: bool,
     /// How tall the box at the bottom was last frame, so the messages take exactly the rest.
     composer_h: f32,
     /// Which attach button filled `attach`: Some(true) the last lines, Some(false) the selection.
@@ -848,7 +850,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 }
                 let started = !chat.msgs.is_empty() || chat.job.is_some() || chat.agent.running.is_some() || chat.agent.pending.is_some();
                 if started && crate::sftp::icon_btn(ui, crate::icons::Icon::Pencil, true, "New chat").clicked() {
-                    chat.clear();
+                    chat.confirm_clear = true;
                 }
                 if ready.is_ok() {
                     if let Some(m) = mode_pill(ui, mode, pickable) {
@@ -951,6 +953,19 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             if ui.link(RichText::new("Open Settings > AI").size(12.0)).clicked() {
                 acts.push(PanelAct::OpenSettings);
             }
+            return;
+        }
+        if chat.confirm_clear {
+            ui.label(RichText::new("Start a new chat? This conversation is cleared, and a reply or command that is running is stopped.").size(12.0));
+            ui.horizontal(|ui| {
+                if crate::ui::primary_button(ui, "New chat").clicked() {
+                    // clear() makes a fresh Chat, which also drops this flag
+                    chat.clear();
+                }
+                if flat_button(ui, "Cancel").clicked() {
+                    chat.confirm_clear = false;
+                }
+            });
             return;
         }
         if let Some(m) = chat.confirm_mode {
