@@ -250,6 +250,8 @@ pub struct Chat {
     host_now: Option<u64>,
     task_host: Option<Option<u64>>,
     agent: AgentState,
+    /// A switch to Ask or DWYOR waiting for the person to confirm.
+    confirm_mode: Option<AiMode>,
     /// Something to tell the person that is not a model reply (the step limit, a stopped command).
     note: Option<String>,
     /// This task's log file, made when the first command runs.
@@ -350,6 +352,7 @@ impl Drop for Chat {
 }
 
 pub enum PanelAct {
+    SetMode(AiMode),
     Insert(Vec<u8>),
     Copy(String),
     Close,
@@ -558,7 +561,7 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<P
 
 /// The panel beside the terminal. `ready` says why the AI cannot be used, if it cannot.
 #[allow(clippy::too_many_arguments)]
-pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, host: Option<u64>, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
+pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, host: Option<u64>, pickable: bool, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
     let mut acts = vec![];
     let ctx = ui.ctx().clone();
     chat.enforce(mode, host);
@@ -573,11 +576,27 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             ui.label(RichText::new("AI assistant").size(13.5).strong());
             if ready.is_ok() {
                 ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
-                match mode {
-                    AiMode::Ask => ui.label(RichText::new("Ask").size(11.0).color(MUTED())),
-                    AiMode::Dwyor => ui.label(RichText::new("DWYOR").size(11.0).strong().color(crate::ui::AMBER())),
-                    _ => ui.label(""),
+                let name = |m: AiMode| match m {
+                    AiMode::Off => "Off",
+                    AiMode::Suggest => "Suggest",
+                    AiMode::Ask => "Ask",
+                    AiMode::Dwyor => "DWYOR",
                 };
+                if pickable {
+                    egui::ComboBox::from_id_salt("ai-panel-mode").selected_text(RichText::new(name(mode)).size(11.0)).width(70.0).show_ui(ui, |ui| {
+                        for m in [AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
+                            if ui.selectable_label(mode == m, name(m)).clicked() && mode != m {
+                                if m == AiMode::Suggest {
+                                    acts.push(PanelAct::SetMode(m));
+                                } else {
+                                    chat.confirm_mode = Some(m);
+                                }
+                            }
+                        }
+                    }).response.on_hover_text("What the assistant may do on this host");
+                } else {
+                    ui.label(RichText::new(name(mode)).size(11.0).color(MUTED()));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
@@ -653,6 +672,20 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             if ui.link(RichText::new("Open Settings > AI").size(12.0)).clicked() {
                 acts.push(PanelAct::OpenSettings);
             }
+            return;
+        }
+        if let Some(m) = chat.confirm_mode {
+            let m_name = if m == AiMode::Dwyor { "DWYOR" } else { "Ask" };
+            ui.label(RichText::new(format!("{m_name} lets the assistant run commands on this host. sudo is always refused, but a command can still change or delete what your login may. Output is sent to {}.", cfg.provider)).size(12.0).color(crate::ui::AMBER()));
+            ui.horizontal(|ui| {
+                if crate::ui::primary_button(ui, &format!("Turn on {m_name}")).clicked() {
+                    acts.push(PanelAct::SetMode(m));
+                    chat.confirm_mode = None;
+                }
+                if flat_button(ui, "Cancel").clicked() {
+                    chat.confirm_mode = None;
+                }
+            });
             return;
         }
         if chat.confirm {
