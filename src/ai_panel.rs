@@ -967,13 +967,11 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         let focused = ui.memory(|m| m.has_focus(input_id));
         let ring = if focused { crate::ui::BLUE() } else { crate::ui::BORDER() };
         // the attach buttons sit above the box, not in it
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                // two equal buttons that share the whole row
-                let cw = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
-                // pill buttons in the normal button colours; the one in use has a blue edge
+                // small pill buttons, left aligned, as wide as their text; the one in use has a blue edge
                 let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
-                    let mut b = egui::Button::new(RichText::new(label).size(12.0)).corner_radius(14).min_size(egui::vec2(cw, 28.0));
+                    let mut b = egui::Button::new(RichText::new(label).size(11.5)).corner_radius(12).min_size(egui::vec2(0.0, 24.0));
                     if on {
                         b = b.stroke(egui::Stroke::new(1.0, crate::ui::BLUE()));
                     }
