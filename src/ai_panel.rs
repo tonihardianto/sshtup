@@ -254,6 +254,8 @@ pub struct Chat {
     agent: AgentState,
     /// A switch to Ask or DWYOR waiting for the person to confirm.
     confirm_mode: Option<AiMode>,
+    /// How tall the box at the bottom was last frame, so the messages take exactly the rest.
+    composer_h: f32,
     /// Which attach button filled `attach`: Some(true) the last lines, Some(false) the selection.
     attach_recent: Option<bool>,
     /// Something to tell the person that is not a model reply (the step limit, a stopped command).
@@ -541,12 +543,9 @@ pub(crate) fn cmd_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, enabled: boo
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let blue = crate::ui::BLUE();
-    let fill = match (accent && enabled, hot) {
-        (true, true) => Some(blue.gamma_multiply(0.45)),
-        (true, false) => Some(blue.gamma_multiply(0.22)),
-        (false, true) => Some(crate::ui::CARD_HOVER()),
-        _ => None,
-    };
+    // only a hover shade: the blue icon already marks the main action
+    let fill = if hot { Some(crate::ui::CARD_HOVER()) } else { None };
+    let _ = blue;
     if let Some(f) = fill {
         ui.painter().rect_filled(rect, 8.0, f);
     }
@@ -725,6 +724,44 @@ fn render_text(ui: &mut egui::Ui, text: &str) {
     }
 }
 
+/// The mode chip in the header: shows the mode and, where it may be changed, opens a menu of the others.
+fn mode_pill(ui: &mut egui::Ui, mode: AiMode, pickable: bool) -> Option<AiMode> {
+    let name = |m: AiMode| match m {
+        AiMode::Off => "Off",
+        AiMode::Suggest => "Suggest",
+        AiMode::Ask => "Ask",
+        AiMode::Dwyor => "DWYOR",
+    };
+    let galley = ui.painter().layout_no_wrap(name(mode).to_string(), egui::FontId::proportional(12.5), crate::ui::TEXT());
+    let w = 12.0 + galley.size().x + 6.0 + 12.0 + 8.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), if pickable { egui::Sense::click() } else { egui::Sense::hover() });
+    let hot = pickable && resp.hovered();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let stroke = if hot { crate::ui::MUTED() } else { crate::ui::BORDER() };
+    ui.painter().rect_stroke(rect, 14.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    let text_pos = egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0);
+    let col = if mode == AiMode::Dwyor { crate::ui::AMBER() } else { crate::ui::TEXT() };
+    ui.painter().galley(text_pos, galley, col);
+    if pickable {
+        crate::icons::paint(ui.painter(), egui::pos2(rect.right() - 14.0, rect.center().y), 12.0, crate::icons::Icon::ChevDown, crate::ui::MUTED());
+    }
+    let mut chosen = None;
+    if pickable {
+        egui::Popup::menu(&resp).gap(6.0).show(|ui| {
+            for m in [AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
+                if ui.selectable_label(mode == m, name(m)).clicked() && mode != m {
+                    chosen = Some(m);
+                    ui.close();
+                }
+            }
+        });
+        resp.on_hover_text("What the assistant may do on this host");
+    }
+    chosen
+}
+
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
 fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
@@ -755,46 +792,36 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         ui.set_min_size(ui.available_size());
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
-            badge(ui, 28.0);
-            ui.label(RichText::new("AI Assistant").size(14.0).strong());
+            badge(ui, 34.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new("AI Assistant").size(15.0).strong());
+                if ready.is_ok() {
+                    // cut short when the panel is narrow
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.0, crate::ui::GREEN());
+                        ui.add(egui::Label::new(RichText::new(&cfg.model).monospace().size(11.5).color(MUTED())).truncate());
+                    });
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
                     acts.push(PanelAct::Close);
                 }
                 if ready.is_ok() {
-                let name = |m: AiMode| match m {
-                    AiMode::Off => "Off",
-                    AiMode::Suggest => "Suggest",
-                    AiMode::Ask => "Ask",
-                    AiMode::Dwyor => "DWYOR",
-                };
-                if pickable {
-                    egui::ComboBox::from_id_salt("ai-panel-mode").selected_text(RichText::new(name(mode)).size(11.0)).width(70.0).show_ui(ui, |ui| {
-                        for m in [AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
-                            if ui.selectable_label(mode == m, name(m)).clicked() && mode != m {
-                                if m == AiMode::Suggest {
-                                    acts.push(PanelAct::SetMode(m));
-                                } else {
-                                    chat.confirm_mode = Some(m);
-                                }
-                            }
+                    if let Some(m) = mode_pill(ui, mode, pickable) {
+                        if m == AiMode::Suggest {
+                            acts.push(PanelAct::SetMode(m));
+                        } else {
+                            chat.confirm_mode = Some(m);
                         }
-                    }).response.on_hover_text("What the assistant may do on this host");
-                } else {
-                    ui.label(RichText::new(name(mode)).size(11.0).color(MUTED()));
-                }
+                    }
                 }
             });
         });
-        if ready.is_ok() {
-            // its own line, cut short when the panel is narrow
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.0, crate::ui::GREEN());
-                ui.add(egui::Label::new(RichText::new(&cfg.model).monospace().size(11.5).color(MUTED())).truncate());
-            });
-        }
-        let bottom = if chat.attach.is_some() { 330.0 } else { 190.0 };
+        let bottom = chat.composer_h.max(120.0) + 20.0;
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height((ui.available_height() - bottom).max(80.0)).show(ui, |ui| {
             if chat.msgs.is_empty() && chat.job.is_none() {
                 note(ui, "Ask about this server. Attach the selected text or the last lines of the terminal when the question is about them.");
@@ -831,7 +858,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 } else {
                     ui.horizontal(|ui| {
                         badge(ui, 18.0);
-                        ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
+                        ui.label(RichText::new("Assistant Response").size(11.5).color(MUTED()));
                     });
                     render_reply(ui, &m.text, bracketed, matches!(mode, AiMode::Ask | AiMode::Dwyor), &mut acts);
                 }
@@ -914,6 +941,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             });
             return;
         }
+        let composer_top = ui.cursor().top();
         if let Some(a) = &mut chat.attach {
             let mut remove = false;
             ui.horizontal(|ui| {
@@ -948,7 +976,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         let blue = crate::ui::BLUE();
                         let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(0.0, 26.0));
                         b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
-                        ui.add(b).on_hover_text(tip).clicked()
+                        ui.add(b).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                     };
                     if chip(ui, "Attach selection".into(), chat.attach_recent == Some(false) && chat.attach.is_some(), "Send the text selected in the terminal with your question") {
                         let t = grab(Grab::Selection);
@@ -991,7 +1019,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         painter.line_segment([c + egui::vec2(-6.0, -1.0), c + egui::vec2(0.0, -7.0)], st);
                         painter.line_segment([c + egui::vec2(6.0, -1.0), c + egui::vec2(0.0, -7.0)], st);
                     }
-                    let resp = resp.on_hover_text(if busy { "Stop" } else { "Send" });
+                    let resp = resp.on_hover_text(if busy { "Stop" } else { "Send" }).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         if busy {
                             chat.stop();
@@ -1002,6 +1030,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 });
             });
         });
+        chat.composer_h = ui.min_rect().bottom() - composer_top;
         if go && !busy && (!chat.input.trim().is_empty() || chat.attach.is_some()) {
             if warned {
                 chat.send(cfg, &ctx);
