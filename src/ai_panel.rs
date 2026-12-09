@@ -727,7 +727,10 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         let busy = chat.job.is_some() || chat.agent.running.is_some() || chat.agent.pending.is_some();
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                if ui.small_button("Attach selection").clicked() {
+                // two equal buttons that share the row, whatever the panel width
+                let w = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
+                let btn = |t: String| egui::Button::new(RichText::new(t).size(12.0)).corner_radius(6).min_size(egui::vec2(w, 26.0));
+                if ui.add(btn("Attach selection".into())).on_hover_text("Send the text selected in the terminal with your question").clicked() {
                     let t = grab(Grab::Selection);
                     if t.trim().is_empty() {
                         chat.error = Some("Nothing is selected in the terminal".into());
@@ -735,7 +738,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         chat.attach = Some(t);
                     }
                 }
-                if ui.small_button(format!("Attach last {RECENT_LINES} lines")).clicked() {
+                if ui.add(btn(format!("Last {RECENT_LINES} lines"))).on_hover_text("Send the last lines shown in the terminal with your question").clicked() {
                     chat.attach = Some(grab(Grab::Recent));
                 }
             });
