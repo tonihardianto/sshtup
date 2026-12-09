@@ -640,46 +640,10 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                 ui.add(egui::Label::new(RichText::new(t).size(12.5)).wrap().selectable(true));
             }
             ai::Seg::Code { text: cmd, closed } => {
+                // every command looks the same: header bar with the icons, then the text
                 let n_lines = cmd.lines().count().max(1);
-                // a short one-liner sits in one row; anything longer gets a header bar and, when long, a fold
-                if n_lines == 1 && cmd.chars().count() <= 34 {
-                egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    // the frame's own margin is added outside this width
-                    ui.set_width(ui.available_width() - 18.0);
-                    use crate::icons::Icon;
-                    // where the assistant can run commands, the Run card is the control, not Insert and Copy
-                    let n = if !closed { 0 } else if agent { 1 } else { 3 };
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("$").monospace().size(12.5).color(MUTED()));
-                        let w = (ui.available_width() - n as f32 * 34.0).max(40.0);
-                        ui.scope(|ui| {
-                            ui.set_max_width(w);
-                            ui.add(egui::Label::new(RichText::new(&cmd).monospace().size(12.5)).wrap().selectable(true));
-                        });
-                        if closed {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                // right to left: the last one added sits leftmost, so add them in reverse
-                                if crate::ai_panel::cmd_icon(ui, Icon::Snippet, true, "Add to snippets", false).clicked() {
-                                    acts.push(PanelAct::AddSnippet(ai::copy_text(&cmd)));
-                                }
-                                if !agent {
-                                    if crate::ai_panel::cmd_icon(ui, Icon::Copy, true, "Copy", false).clicked() {
-                                        acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
-                                    }
-                                    let bytes = ai::insert_bytes(&cmd, bracketed);
-                                    let tip = if bytes.is_some() { "Insert into the terminal (nothing runs until you press Enter)" } else { "This shell cannot take several lines at once: copy it instead" };
-                                    if crate::ai_panel::cmd_icon(ui, Icon::Terminal, bytes.is_some(), tip, true).clicked() {
-                                        acts.extend(bytes.map(PanelAct::Insert));
-                                    }
-                                }
-                            });
-                        }
-                    });
-                });
-                } else {
-                    code_block(ui, &cmd, closed, bracketed, agent, n_lines, acts);
-                }
+                code_block(ui, &cmd, closed, bracketed, agent, n_lines, acts);
+            }
             }
         }
     }
