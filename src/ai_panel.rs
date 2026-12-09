@@ -578,8 +578,11 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("AI assistant").size(13.5).strong());
-            if ready.is_ok() {
-                ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
+                    acts.push(PanelAct::Close);
+                }
+                if ready.is_ok() {
                 let name = |m: AiMode| match m {
                     AiMode::Off => "Off",
                     AiMode::Suggest => "Suggest",
@@ -601,13 +604,13 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 } else {
                     ui.label(RichText::new(name(mode)).size(11.0).color(MUTED()));
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
-                    acts.push(PanelAct::Close);
                 }
             });
         });
+        if ready.is_ok() {
+            // its own line, cut short when the panel is narrow
+            ui.add(egui::Label::new(RichText::new(&cfg.model).size(11.5).color(MUTED())).truncate());
+        }
         let bottom = if chat.attach.is_some() { 220.0 } else { 110.0 };
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height((ui.available_height() - bottom).max(80.0)).show(ui, |ui| {
             if chat.msgs.is_empty() && chat.job.is_none() {

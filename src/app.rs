@@ -1345,6 +1345,8 @@ ui.horizontal(|ui| {
                 crate::ai_panel::Grab::Recent => crate::term::recent_text(&t.sess, crate::ai_panel::RECENT_LINES),
             };
             let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(Pos2::new(x, full.top()), full.max)));
+            // whatever is too wide for a narrow panel is cut at its edge, not drawn over the terminal or off the window
+            pui.set_clip_rect(egui::Rect::from_min_max(Pos2::new(x, full.top()), full.max).intersect(ui.clip_rect()));
             crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), mode, host, !capped, &runner, grab)
         };
         self.tabs[idx].ai = Some(chat);
