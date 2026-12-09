@@ -231,6 +231,31 @@ pub struct Settings {
     pub user_name: String,
     /// Hosts on the Monitor screen. Settings are not synced, so no one else's app connects because of this list.
     pub monitored: Vec<u64>,
+    /// The AI assistant's provider; an empty provider means it is off.
+    pub ai: AiSettings,
+    /// Hosts where the AI panel is off. Kept on this computer only, like the rest of the settings.
+    pub ai_blocked: Vec<u64>,
+    /// The notice that sent text leaves this computer has been accepted.
+    pub ai_warned: bool,
+}
+
+/// The two request shapes the AI panel speaks.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiFormat {
+    #[default]
+    OpenAi,
+    Anthropic,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: String,
+    pub format: AiFormat,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
 }
 
 impl Default for Settings {
@@ -263,6 +288,9 @@ impl Default for Settings {
             onboarded: false,
             user_name: String::new(),
             monitored: Vec::new(),
+            ai: AiSettings::default(),
+            ai_blocked: Vec::new(),
+            ai_warned: false,
         }
     }
 }
