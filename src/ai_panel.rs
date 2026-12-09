@@ -249,22 +249,27 @@ impl Chat {
         };
         match end {
             None => {}
+            // an empty reply (only reasoning came back) is no turn: Anthropic refuses empty content for good
+            Some(None) if self.reply.trim().is_empty() => self.fail("No answer".into()),
             Some(None) => self.finish(None),
-            Some(Some(e)) => {
-                if self.reply.trim().is_empty() {
-                    // nothing came back: the question goes back in the box to try again
-                    self.msgs.pop();
-                    if let Some((q, a)) = self.pending.take() {
-                        self.input = q;
-                        self.attach = a;
-                    }
-                    self.job = None;
-                } else {
-                    self.finish(Some("(cut short)"));
-                }
-                self.error = Some(e);
-            }
+            Some(Some(e)) => self.fail(e),
         }
+    }
+
+    /// The provider failed: with nothing back, the question returns to the box to try again; otherwise keep what came.
+    fn fail(&mut self, e: String) {
+        if self.reply.trim().is_empty() {
+            self.msgs.pop();
+            if let Some((q, a)) = self.pending.take() {
+                self.input = q;
+                self.attach = a;
+            }
+            self.reply.clear();
+            self.job = None;
+        } else {
+            self.finish(Some("(cut short)"));
+        }
+        self.error = Some(e);
     }
 
     /// Keeps the reply so far as the model's turn.
@@ -452,4 +457,22 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         }
     });
     acts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_reply_leaves_no_empty_turn_and_returns_the_question() {
+        let mut c = Chat::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.msgs.push(Msg { user: true, text: "disk?".into() });
+        c.pending = Some(("disk?".into(), None));
+        c.job = Some(Job { rx, stop: Default::default() });
+        tx.send(Delta::Done).unwrap();
+        c.poll();
+        assert!(c.msgs.is_empty() && c.job.is_none());
+        assert_eq!((c.input.as_str(), c.error.as_deref()), ("disk?", Some("No answer")));
+    }
 }

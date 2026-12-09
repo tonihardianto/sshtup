@@ -915,7 +915,7 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
                         sess.write(b"\x1b[200~");
                         // normalise line endings and strip any embedded bracket markers so the
                         // pasted text cannot close the bracket early
-                        let clean = t.replace("\x1b[201~", "").replace("\x1b[200~", "").replace("\r\n", "\r").replace('\n', "\r");
+                        let clean = bracket_safe(&t);
                         sess.write(clean.as_bytes());
                         sess.write(b"\x1b[201~");
                     } else {
@@ -1206,6 +1206,12 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         sess.write(&[0x0c]);
     }
     resp.clicked()
+}
+
+/// Pasted text for a bracketed paste. Every ESC goes: removing only the end marker once lets
+/// `ESC[20` + `ESC[201~` + `1~` close the bracket again, and what follows would run as typed.
+pub(crate) fn bracket_safe(t: &str) -> String {
+    t.replace('\x1b', "").replace("\r\n", "\r").replace('\n', "\r")
 }
 
 fn paste(sess: &PtySession, t: &str) {
@@ -1519,6 +1525,13 @@ mod title_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_cannot_close_its_own_bracket() {
+        let out = super::bracket_safe("a\x1b[20\x1b[201~1~\nb\r\nc");
+        assert!(!out.contains('\x1b'));
+        assert_eq!(out, "a[20[201~1~\rb\rc");
+    }
 
     #[test]
     fn recent_text_keeps_the_last_lines() {
