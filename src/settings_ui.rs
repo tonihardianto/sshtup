@@ -735,7 +735,7 @@ impl App {
         let mut x = bar.left();
         // shown in this order; the number is the page (kept stable: 0 is Terminal)
         use crate::icons::Icon;
-        let tabs = [(1u8, "General", Icon::Sliders), (0, "Terminal", Icon::Terminal), (2, "Security", Icon::Lock), (3, "Sync", Icon::Sync), (4, "About", Icon::Info)];
+        let tabs = [(1u8, "General", Icon::Sliders), (0, "Terminal", Icon::Terminal), (2, "Security", Icon::Lock), (3, "Sync", Icon::Sync), (5, "AI", Icon::Snippet), (4, "About", Icon::Info)];
         for (i, name, icon) in tabs {
             let on = self.settings_tab == i && !searching;
             let g = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(13.5), TEXT());
@@ -817,6 +817,7 @@ impl App {
                 match tab {
                     2 => self.settings_security(ui),
                     3 => self.settings_sync(ui),
+                    5 => self.settings_ai(ui),
                     _ => self.settings_about(ui),
                 }
             });

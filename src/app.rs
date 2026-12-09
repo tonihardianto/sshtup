@@ -192,6 +192,7 @@ pub struct App {
     /// Present when the vault is stored encrypted; used to save every change.
     pub vault_key: Option<crate::vaultcrypt::VaultKey>,
     pub sec: crate::lock::SecurityUi,
+    pub ai_settings: crate::ai_panel::SettingsState,
     pub wel: crate::welcome::WelcomeUi,
     pub kc: crate::keychain::KeychainUi,
     pub sync_rt: crate::sync::runtime::SyncRuntime,
@@ -345,6 +346,7 @@ impl App {
             lock,
             vault_key: None,
             sec: Default::default(),
+            ai_settings: Default::default(),
             wel: Default::default(),
             kc: Default::default(),
             sync_rt: Default::default(),

@@ -248,7 +248,7 @@ pub enum AiFormat {
     Anthropic,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct AiSettings {
     pub provider: String,
