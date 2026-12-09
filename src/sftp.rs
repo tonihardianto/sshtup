@@ -587,11 +587,8 @@ pub(crate) fn capture(mut c: Command, limit: std::time::Duration, stop: &std::sy
 /// Runs a command on the host through the shared ssh connection. `Err` only when ssh cannot start; a failed
 /// login comes back as a non-zero code with ssh's message in `out`.
 pub(crate) fn run_remote_capture(cfg: &RemoteCfg, cmd: &str, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> Result<RunResult, String> {
-    // never the stored password: a command rides an open connection or a key, and otherwise fails
-    let mut c = cfg.clone();
-    c.secret.clear();
-    c.opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
-    capture(ssh_command(&c, cmd), limit, stop).map_err(|e| format!("Cannot run ssh: {e}"))
+    // same login as SFTP and Monitor (shared connection, key, or the stored password through askpass); the password never reaches the model
+    capture(ssh_command(cfg, cmd), limit, stop).map_err(|e| format!("Cannot run ssh: {e}"))
 }
 
 /// Runs a command on this computer through `sh -c`.
