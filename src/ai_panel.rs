@@ -619,7 +619,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         ui.add(egui::Label::new(RichText::new(&m.text).monospace().size(11.0)).wrap().selectable(true));
                     });
                 } else if m.user {
-                    egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(8).inner_margin(8).show(ui, |ui| {
+                    egui::Frame::new().fill(crate::ui::BG_WINDOW().lerp_to_gamma(crate::ui::BLUE(), 0.28)).corner_radius(8).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(RichText::new(&m.text).size(12.5)).wrap().selectable(true));
                     });
