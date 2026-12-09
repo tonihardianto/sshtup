@@ -556,6 +556,82 @@ pub(crate) fn cmd_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, enabled: boo
     resp.on_hover_text(tip)
 }
 
+/// A command with a header bar ("bash · N lines" and the icons), its text, and a fold for long ones.
+fn code_block(ui: &mut egui::Ui, cmd: &str, closed: bool, bracketed: bool, agent: bool, n_lines: usize, acts: &mut Vec<PanelAct>) {
+    use crate::icons::Icon;
+    const FOLD_AT: usize = 6;
+    const SHOWN: usize = 5;
+    let key = egui::Id::new(("ai-code-open", cmd));
+    let long = closed && n_lines > FOLD_AT;
+    let open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
+    let bg = crate::ui::BG_WINDOW();
+    egui::Frame::new().fill(bg).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(10).show(ui, |ui| {
+        ui.set_width(ui.available_width() - 2.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::Frame::new().fill(bg.lerp_to_gamma(egui::Color32::WHITE, 0.04)).corner_radius(egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }).inner_margin(egui::Margin { left: 12, right: 6, top: 3, bottom: 3 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("bash · {n_lines} {}", if n_lines == 1 { "line" } else { "lines" })).monospace().size(11.5).color(MUTED()));
+                if closed {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if cmd_icon(ui, Icon::Snippet, true, "Add to snippets", false).clicked() {
+                            acts.push(PanelAct::AddSnippet(ai::copy_text(cmd)));
+                        }
+                        if !agent {
+                            if cmd_icon(ui, Icon::Copy, true, "Copy", false).clicked() {
+                                acts.push(PanelAct::Copy(ai::copy_text(cmd)));
+                            }
+                            let bytes = ai::insert_bytes(cmd, bracketed);
+                            let tip = if bytes.is_some() { "Insert into the terminal (nothing runs until you press Enter)" } else { "This shell cannot take several lines at once: copy it instead" };
+                            if cmd_icon(ui, Icon::Terminal, bytes.is_some(), tip, true).clicked() {
+                                acts.extend(bytes.map(PanelAct::Insert));
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        let folded = long && !open;
+        let shown: String = if folded { cmd.lines().take(SHOWN).collect::<Vec<_>>().join("\n") } else { cmd.to_string() };
+        let body = egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(shown).monospace().size(12.5)).wrap().selectable(true));
+        });
+        if folded {
+            // fade the last lines into the box
+            let r = body.response.rect;
+            let fade = egui::Rect::from_min_max(egui::pos2(r.left() + 1.0, r.bottom() - 30.0), egui::pos2(r.right() - 1.0, r.bottom()));
+            let mut mesh = egui::Mesh::default();
+            let clear = bg.gamma_multiply(0.0);
+            mesh.colored_vertex(fade.left_top(), clear);
+            mesh.colored_vertex(fade.right_top(), clear);
+            mesh.colored_vertex(fade.right_bottom(), bg);
+            mesh.colored_vertex(fade.left_bottom(), bg);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
+        if long {
+            ui.separator();
+            let label = if open { "Collapse".to_string() } else { format!("Show all · {n_lines} lines") };
+            let r = ui.add_sized([ui.available_width(), 32.0], egui::Button::new(RichText::new(label).size(11.5).color(egui::Color32::from_rgb(0xa9, 0xc9, 0xff))).frame(false));
+            if r.clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            }
+        }
+    });
+}
+
+/// The assistant's mark: a four-point sparkle on a tinted square (`side` px).
+fn badge(ui: &mut egui::Ui, side: f32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let blue = crate::ui::BLUE();
+    ui.painter().rect_filled(r, side * 0.28, blue.gamma_multiply(0.22));
+    let (c, k) = (r.center(), side * 0.28);
+    let pts = vec![c + egui::vec2(0.0, -k), c + egui::vec2(k * 0.28, -k * 0.28), c + egui::vec2(k, 0.0), c + egui::vec2(k * 0.28, k * 0.28), c + egui::vec2(0.0, k), c + egui::vec2(-k * 0.28, k * 0.28), c + egui::vec2(-k, 0.0), c + egui::vec2(-k * 0.28, -k * 0.28)];
+    ui.painter().add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgb(0x8d, 0xb8, 0xff), egui::Stroke::NONE));
+}
+
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
 fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
@@ -564,6 +640,9 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                 ui.add(egui::Label::new(RichText::new(t).size(12.5)).wrap().selectable(true));
             }
             ai::Seg::Code { text: cmd, closed } => {
+                let n_lines = cmd.lines().count().max(1);
+                // a short one-liner sits in one row; anything longer gets a header bar and, when long, a fold
+                if n_lines == 1 && cmd.chars().count() <= 34 {
                 egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     // the frame's own margin is added outside this width
                     ui.set_width(ui.available_width() - 18.0);
@@ -598,6 +677,9 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                         }
                     });
                 });
+                } else {
+                    code_block(ui, &cmd, closed, bracketed, agent, n_lines, acts);
+                }
             }
         }
     }
@@ -617,7 +699,8 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         ui.set_min_size(ui.available_size());
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("AI assistant").size(13.5).strong());
+            badge(ui, 28.0);
+            ui.label(RichText::new("AI Assistant").size(14.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
                     acts.push(PanelAct::Close);
@@ -690,6 +773,10 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         }
                     });
                 } else {
+                    ui.horizontal(|ui| {
+                        badge(ui, 18.0);
+                        ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
+                    });
                     render_reply(ui, &m.text, bracketed, matches!(mode, AiMode::Ask | AiMode::Dwyor), &mut acts);
                 }
                 ui.add_space(4.0);
