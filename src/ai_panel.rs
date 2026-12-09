@@ -39,12 +39,7 @@ impl App {
             }
             for p in PRESETS {
                 if ui.selectable_label(cfg.provider == p.name, p.name).clicked() && cfg.provider != p.name {
-                    cfg.provider = p.name.to_string();
-                    if p.name != "Custom" {
-                        cfg.format = p.format.clone();
-                        cfg.base_url = p.base_url.to_string();
-                    }
-                    cfg.model.clear();
+                    ai::choose_provider(cfg, p.name);
                     st.model_list.clear();
                 }
             }
@@ -328,7 +323,7 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<P
                             acts.extend(bytes.map(PanelAct::Insert));
                         }
                         if ui.add(egui::Button::new(RichText::new("Copy").size(12.0)).corner_radius(6)).clicked() {
-                            acts.push(PanelAct::Copy(cmd.clone()));
+                            acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
                         }
                     });
                 });

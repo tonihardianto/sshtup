@@ -28,6 +28,26 @@ pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
 }
 
+/// Switches provider. A different one starts without the old key, which belongs to another service.
+pub fn choose_provider(cfg: &mut AiSettings, name: &str) {
+    if cfg.provider == name {
+        return;
+    }
+    cfg.provider = name.to_string();
+    if let Some(p) = preset(name).filter(|p| p.name != "Custom") {
+        cfg.format = p.format.clone();
+        cfg.base_url = p.base_url.to_string();
+    }
+    cfg.model.clear();
+    cfg.api_key.clear();
+}
+
+/// What Copy puts on the clipboard: the command as Insert would type it, so pasting it cannot carry
+/// escape sequences.
+pub fn copy_text(cmd: &str) -> String {
+    strip_controls(cmd).trim().to_string()
+}
+
 /// Whether this provider can be used without a key (Ollama on this computer).
 pub fn needs_key(cfg: &AiSettings) -> bool {
     preset(&cfg.provider).is_none_or(|p| p.needs_key)
@@ -42,6 +62,11 @@ Before a command that deletes, overwrites, restarts or changes permissions, say 
 /// HTTP to another computer, so `http://` is only for this one.
 pub fn check_base_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
+    // the part before an @ is a user name, and the key would go to the host after it
+    let authority = url.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("")).unwrap_or("");
+    if authority.contains(['@', '\\']) {
+        return Err("The address must not contain @".into());
+    }
     let rest = if let Some(r) = url.strip_prefix("https://") {
         r
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -78,7 +103,8 @@ fn anthropic_root(base: &str) -> &str {
 }
 
 fn auth(cfg: &AiSettings) -> Vec<(&'static str, String)> {
-    let key = cfg.api_key.trim();
+    // a key left over from another provider must not go to one that asks for none
+    let key = if needs_key(cfg) { cfg.api_key.trim() } else { "" };
     match cfg.format {
         AiFormat::Anthropic => {
             let mut h = vec![("anthropic-version", "2026-10-21".to_string())];
@@ -372,6 +398,42 @@ mod tests {
         assert!(check_base_url("http://example.com/v1").is_err());
         assert!(check_base_url("http://localhost.evil.com/v1").is_err());
         assert!(check_base_url("ftp://x").is_err() && check_base_url("").is_err());
+    }
+
+    #[test]
+    fn base_url_cannot_hide_the_real_host() {
+        // everything before the @ is a user name; the key would go to what follows it
+        for u in ["http://localhost:80@evil.com/v1", "http://127.0.0.1:1@evil.com", "http://[::1]@evil.com", "https://good.com@evil.com/v1", "https://evil.com\\@localhost"] {
+            assert!(check_base_url(u).is_err(), "{u}");
+        }
+        assert!(check_base_url("https://api.openai.com/v1?x=1@y").is_ok());
+    }
+
+    #[test]
+    fn a_new_provider_does_not_get_the_old_key() {
+        let mut c = cfg(AiFormat::OpenAi, "https://api.openai.com/v1");
+        c.provider = "OpenAI".into();
+        choose_provider(&mut c, "OpenRouter");
+        assert_eq!((c.provider.as_str(), c.base_url.as_str(), c.api_key.as_str(), c.model.as_str()), ("OpenRouter", "https://openrouter.ai/api/v1", "", ""));
+        c.api_key = "k2".into();
+        choose_provider(&mut c, "OpenRouter"); // picking the same one again changes nothing
+        assert_eq!(c.api_key, "k2");
+        choose_provider(&mut c, "Anthropic");
+        assert_eq!((c.format.clone(), c.api_key.as_str()), (AiFormat::Anthropic, ""));
+    }
+
+    #[test]
+    fn no_key_is_sent_where_none_is_needed() {
+        let mut c = cfg(AiFormat::OpenAi, "http://localhost:11434/v1");
+        c.provider = "Ollama".into();
+        c.api_key = "left-over".into();
+        assert!(chat_request(&c, "s", &[]).unwrap().headers.iter().all(|h| h.0 != "authorization"));
+    }
+
+    #[test]
+    fn copy_gives_what_insert_would_type() {
+        assert_eq!(copy_text("ls\x1b[201~\r\nid \x03"), "ls\nid");
+        assert!(!copy_text("a\x1b[20\x1b[201~1~b").contains('\x1b')); // whatever is left has no escape in it
     }
 
     #[test]
