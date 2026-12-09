@@ -899,7 +899,14 @@ ui.horizontal(|ui| {
             self.duplicate_tab(id);
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == ai_req) {
-            t.ai = if t.ai.is_some() { None } else { Some(Default::default()) };
+            match &mut t.ai {
+                Some(c) => c.shown = !c.shown,
+                None => {
+                    let mut c = crate::ai_panel::Chat::default();
+                    c.shown = true;
+                    t.ai = Some(c);
+                }
+            }
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == search_req) {
             t.view.search.get_or_insert_with(Default::default).focus_input = true;
@@ -1265,6 +1272,46 @@ ui.horizontal(|ui| {
 
     /// The tab's terminal, or both terminals when the tab is split.
     /// Why the AI panel cannot send from a terminal to this host, if it cannot.
+    /// The pane that has the keys is the one a command goes into.
+    fn ai_target(&self, idx: usize, id: u64) -> usize {
+        let target = self.tabs[idx].split.filter(|s| s.second_focused).map(|s| s.second).unwrap_or(id);
+        self.tabs.iter().position(|t| t.id == target).unwrap_or(idx)
+    }
+
+    /// (capped, mode, host) for the tab the assistant works on. A guest tab, and the Local terminal on Windows
+    /// (no `sh`), never run commands.
+    fn ai_mode(&self, ti: usize) -> (bool, crate::model::AiMode, Option<u64>) {
+        let t = &self.tabs[ti];
+        let host = t.sess.spec.host_id;
+        let capped = t.sess.spec.is_guest() || host == Some(0) || (cfg!(windows) && host.is_none());
+        let base = crate::ai_guard::mode_for(&self.vault.settings, host);
+        (capped, if capped { crate::model::AiMode::Suggest.min_with(base) } else { base }, host)
+    }
+
+    /// Runs a command on the tab's host in the background and hands back the channel its result arrives on.
+    fn ai_runner(&self, ctx: &egui::Context, ti: usize) -> impl Fn(String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Option<crate::vaultcrypt::LogSink>>>) -> std::sync::mpsc::Receiver<Result<crate::sftp::RunResult, String>> + '_ {
+        let host = self.tabs[ti].sess.spec.host_id;
+        let (title, key, ctx0) = (self.tabs[ti].title.clone(), self.log_key(), ctx.clone());
+        move |cmd, stop, sink| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            // None: the Local terminal; Some(None): the host is gone from the vault
+            let cfg = host.map(|h| self.vault.hosts.iter().find(|x| x.id == h).map(|x| self.sftp_cfg(x)));
+            let (title, key, ctx) = (title.clone(), key.clone(), ctx0.clone());
+            std::thread::spawn(move || {
+                let limit = std::time::Duration::from_secs(120);
+                let res = match cfg {
+                    None => crate::sftp::run_local_capture(&cmd, limit, &stop),
+                    Some(Some(c)) => crate::sftp::run_remote_capture(&c, &cmd, limit, &stop),
+                    Some(None) => Err("this host is no longer in the vault".to_string()),
+                };
+                crate::ai_panel::log_run(&sink, &title, key.as_ref(), &cmd, &res);
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            });
+            rx
+        }
+    }
+
     fn ai_ready(&self, host: Option<u64>) -> Result<(), String> {
         let c = &self.vault.settings.ai;
         if c.provider.is_empty() {
@@ -1289,6 +1336,19 @@ ui.horizontal(|ui| {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id && t.ai.is_some()) else {
             return self.terminal_panes(ui, id);
         };
+        if !self.tabs[idx].ai.as_ref().is_some_and(|c| c.shown) {
+            self.terminal_panes(ui, id);
+            // hidden, but a reply or command in progress still has to be taken in
+            let Some(mut chat) = self.tabs[idx].ai.take() else { return };
+            let ti = self.ai_target(idx, id);
+            let (_, mode, host) = self.ai_mode(ti);
+            {
+                let runner = self.ai_runner(ui.ctx(), ti);
+                chat.tick(&self.vault.settings.ai, ui.ctx(), mode, host, &runner);
+            }
+            self.tabs[idx].ai = Some(chat);
+            return;
+        }
         let full = ui.available_rect_before_wrap();
         let max_w = (full.width() * 0.7).max(260.0);
         let pw = self.tabs[idx].ai.as_ref().and_then(|c| c.width).unwrap_or_else(|| (full.width() * 0.4).min(380.0)).clamp(260.0, max_w);
@@ -1306,40 +1366,13 @@ ui.horizontal(|ui| {
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(full.min, Pos2::new(x - 1.0, full.bottom()))), |ui| self.terminal_panes(ui, id));
         ui.painter().vline(x - 0.5, full.y_range(), egui::Stroke::new(1.0, BORDER()));
-        // the pane that has the keys is the one a command goes into
-        let target = self.tabs[idx].split.filter(|s| s.second_focused).map(|s| s.second).unwrap_or(id);
-        let ti = self.tabs.iter().position(|t| t.id == target).unwrap_or(idx);
+        let ti = self.ai_target(idx, id);
         let Some(mut chat) = self.tabs[idx].ai.take() else { return };
         let acts = {
             let t = &self.tabs[ti];
-            let host = t.sess.spec.host_id;
-            let ready = self.ai_ready(host);
-            // a guest tab, and the Local terminal on Windows (no `sh`), never run commands
-            let capped = t.sess.spec.is_guest() || host == Some(0) || (cfg!(windows) && host.is_none());
-            let mode = if capped {
-                crate::model::AiMode::Suggest.min_with(crate::ai_guard::mode_for(&self.vault.settings, host))
-            } else {
-                crate::ai_guard::mode_for(&self.vault.settings, host)
-            };
-            let (title, key, ctx0) = (t.title.clone(), self.log_key(), ui.ctx().clone());
-            let runner = |cmd: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, sink: std::sync::Arc<std::sync::Mutex<Option<crate::vaultcrypt::LogSink>>>| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                // None: the Local terminal; Some(None): the host is gone from the vault
-                let cfg = host.map(|h| self.vault.hosts.iter().find(|x| x.id == h).map(|x| self.sftp_cfg(x)));
-                let (title, key, ctx) = (title.clone(), key.clone(), ctx0.clone());
-                std::thread::spawn(move || {
-                    let limit = std::time::Duration::from_secs(120);
-                    let res = match cfg {
-                        None => crate::sftp::run_local_capture(&cmd, limit, &stop),
-                        Some(Some(c)) => crate::sftp::run_remote_capture(&c, &cmd, limit, &stop),
-                        Some(None) => Err("this host is no longer in the vault".to_string()),
-                    };
-                    crate::ai_panel::log_run(&sink, &title, key.as_ref(), &cmd, &res);
-                    let _ = tx.send(res);
-                    ctx.request_repaint();
-                });
-                rx
-            };
+            let ready = self.ai_ready(t.sess.spec.host_id);
+            let (capped, mode, host) = self.ai_mode(ti);
+            let runner = self.ai_runner(ui.ctx(), ti);
             let grab = |g: crate::ai_panel::Grab| match g {
                 crate::ai_panel::Grab::Selection => crate::term::selection_text(&t.sess, &t.view).unwrap_or_default(),
                 crate::ai_panel::Grab::Recent => crate::term::recent_text(&t.sess, crate::ai_panel::RECENT_LINES),
@@ -1373,7 +1406,11 @@ ui.horizontal(|ui| {
                     crate::ai_guard::set_mode(&mut self.vault.settings, host, m);
                     self.dirty = true;
                 }
-                crate::ai_panel::PanelAct::Close => self.tabs[idx].ai = None,
+                crate::ai_panel::PanelAct::Close => {
+                    if let Some(c) = self.tabs[idx].ai.as_mut() {
+                        c.shown = false;
+                    }
+                }
                 crate::ai_panel::PanelAct::Warned => {
                     self.vault.settings.ai_warned = true;
                     self.dirty = true;

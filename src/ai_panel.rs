@@ -230,8 +230,11 @@ impl App {
 }
 
 /// The conversation in one terminal tab. Gone when the tab closes; dropping it stops a running reply.
+/// Closing the panel only hides it: the chat, and any reply or command in progress, carry on.
 #[derive(Default)]
 pub struct Chat {
+    /// Whether the panel is on screen.
+    pub shown: bool,
     /// Panel width the person dragged it to; None until then.
     pub width: Option<f32>,
     pub msgs: Vec<Msg>,
@@ -520,6 +523,16 @@ impl Chat {
         self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
     }
 
+    /// Moves the conversation along: drops what the mode no longer allows, takes in a finished reply or command.
+    /// Runs every frame, also while the panel is hidden.
+    pub fn tick(&mut self, cfg: &ai::AiSettings, ctx: &egui::Context, mode: AiMode, host: Option<u64>, runner: Runner) {
+        self.enforce(mode, host);
+        if let Some(reply) = self.poll() {
+            self.after_reply(&reply, cfg, ctx, runner);
+        }
+        self.poll_run(cfg, ctx);
+    }
+
     /// Starts over: stops the reply and any command, and forgets the conversation. The panel keeps its width.
     fn clear(&mut self) {
         if let Some(j) = &self.job {
@@ -528,9 +541,9 @@ impl Chat {
         if let Some(r) = &self.agent.running {
             r.stop.store(true, AtomicOrd::SeqCst);
         }
-        let width = self.width;
         let mut fresh = Chat::default();
-        fresh.width = width;
+        fresh.width = self.width;
+        fresh.shown = self.shown;
         // Drop on the old value would stop things again, harmlessly; the flags are already set
         *self = fresh;
     }
@@ -821,11 +834,7 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
 pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, host: Option<u64>, pickable: bool, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
     let mut acts = vec![];
     let ctx = ui.ctx().clone();
-    chat.enforce(mode, host);
-    if let Some(reply) = chat.poll() {
-        chat.after_reply(&reply, cfg, &ctx, runner);
-    }
-    chat.poll_run(cfg, &ctx);
+    chat.tick(cfg, &ctx, mode, host, runner);
     egui::Frame::new().fill(crate::ui::CARD()).inner_margin(12).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -1221,6 +1230,7 @@ mod tests {
     fn new_chat_clears_everything_and_stops_work() {
         let mut c = Chat::default();
         c.width = Some(300.0);
+        c.shown = true;
         c.msgs.push(Msg { user: true, text: "x".into() });
         c.msgs.push(Msg { user: false, text: "y".into() });
         c.input = "next".into();
@@ -1242,6 +1252,7 @@ mod tests {
         assert!(jstop.load(AtomicOrd::SeqCst) && rstop.load(AtomicOrd::SeqCst));
         // the panel keeps its width
         assert_eq!(c.width, Some(300.0));
+        assert!(c.shown, "New chat must not hide the panel");
     }
 
     #[test]
