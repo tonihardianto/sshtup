@@ -546,20 +546,20 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, act
                     if !closed {
                         return;
                     }
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
+                        use crate::icons::Icon;
                         // where the assistant can run commands, the Run card is the control, not Insert and Copy
                         if !agent {
                             let bytes = ai::insert_bytes(&cmd, bracketed);
-                            let r = ui.add_enabled(bytes.is_some(), egui::Button::new(RichText::new("Insert").size(12.0)).corner_radius(6));
-                            let r = r.on_hover_text("Types it into the terminal. Nothing runs until you press Enter.").on_disabled_hover_text("This shell cannot take several lines at once: copy it instead");
-                            if r.clicked() {
+                            let tip = if bytes.is_some() { "Insert into the terminal (nothing runs until you press Enter)" } else { "This shell cannot take several lines at once: copy it instead" };
+                            if crate::sftp::icon_btn(ui, Icon::Terminal, bytes.is_some(), tip).clicked() {
                                 acts.extend(bytes.map(PanelAct::Insert));
                             }
-                            if ui.add(egui::Button::new(RichText::new("Copy").size(12.0)).corner_radius(6)).clicked() {
+                            if crate::sftp::icon_btn(ui, Icon::Copy, true, "Copy").clicked() {
                                 acts.push(PanelAct::Copy(ai::copy_text(&cmd)));
                             }
                         }
-                        if ui.add(egui::Button::new(RichText::new("Add to snippets").size(12.0)).corner_radius(6)).on_hover_text("Save it in your snippets").clicked() {
+                        if crate::sftp::icon_btn(ui, Icon::Snippet, true, "Add to snippets").clicked() {
                             acts.push(PanelAct::AddSnippet(ai::copy_text(&cmd)));
                         }
                     });
