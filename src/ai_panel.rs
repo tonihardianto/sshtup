@@ -749,9 +749,30 @@ fn mode_pill(ui: &mut egui::Ui, mode: AiMode, pickable: bool) -> Option<AiMode> 
     }
     let mut chosen = None;
     if pickable {
-        egui::Popup::menu(&resp).gap(6.0).show(|ui| {
-            for m in [AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
-                if ui.selectable_label(mode == m, name(m)).clicked() && mode != m {
+        egui::Popup::menu(&resp).gap(6.0).width(230.0).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (m, hint) in [(AiMode::Suggest, "Only shows commands"), (AiMode::Ask, "Runs one after you click Run"), (AiMode::Dwyor, "Runs safe ones itself, asks for the rest")] {
+                let (r, rr) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
+                let on = mode == m;
+                if on {
+                    ui.painter().rect_filled(r, 8.0, crate::ui::BLUE().gamma_multiply(0.22));
+                } else if rr.hovered() {
+                    ui.painter().rect_filled(r, 8.0, crate::ui::CARD_HOVER());
+                }
+                if rr.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let title = if m == AiMode::Dwyor { crate::ui::AMBER() } else { crate::ui::TEXT() };
+                ui.painter().text(egui::pos2(r.left() + 12.0, r.top() + 15.0), egui::Align2::LEFT_CENTER, name(m), egui::FontId::proportional(13.0), title);
+                ui.painter().text(egui::pos2(r.left() + 12.0, r.top() + 32.0), egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(11.0), crate::ui::MUTED());
+                if on {
+                    // a check mark on the mode in use
+                    let c = egui::pos2(r.right() - 16.0, r.center().y);
+                    let st = egui::Stroke::new(1.6, egui::Color32::from_rgb(0x8d, 0xb8, 0xff));
+                    ui.painter().line_segment([c + egui::vec2(-4.5, 0.5), c + egui::vec2(-1.5, 3.5)], st);
+                    ui.painter().line_segment([c + egui::vec2(-1.5, 3.5), c + egui::vec2(4.5, -3.5)], st);
+                }
+                if rr.clicked() && !on {
                     chosen = Some(m);
                     ui.close();
                 }
