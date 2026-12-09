@@ -966,33 +966,34 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         let input_id = egui::Id::new("ai-input");
         let focused = ui.memory(|m| m.has_focus(input_id));
         let ring = if focused { crate::ui::BLUE() } else { crate::ui::BORDER() };
-        // one rounded box: attach chips, the question, and the send button
+        // the attach buttons sit above the box, not in it
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
+                    let blue = crate::ui::BLUE();
+                    let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(0.0, 26.0));
+                    b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
+                    ui.add(b).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                };
+                if chip(ui, "Attach selection".into(), chat.attach_recent == Some(false) && chat.attach.is_some(), "Send the text selected in the terminal with your question") {
+                    let t = grab(Grab::Selection);
+                    if t.trim().is_empty() {
+                        chat.error = Some("Nothing is selected in the terminal".into());
+                    } else {
+                        chat.attach = Some(t);
+                        chat.attach_recent = Some(false);
+                    }
+                }
+                if chip(ui, format!("Last {RECENT_LINES} lines"), chat.attach_recent == Some(true) && chat.attach.is_some(), "Send the last lines shown in the terminal with your question") {
+                    chat.attach = Some(grab(Grab::Recent));
+                    chat.attach_recent = Some(true);
+                }
+            });
+        });
+        // one rounded box: the question and the send button
         egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, ring)).corner_radius(14).inner_margin(egui::Margin::symmetric(10, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width() - 2.0);
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
-                        let blue = crate::ui::BLUE();
-                        let mut b = egui::Button::new(RichText::new(label).size(11.5).color(if on { egui::Color32::from_rgb(0xa9, 0xc9, 0xff) } else { MUTED() })).corner_radius(14).min_size(egui::vec2(0.0, 26.0));
-                        b = if on { b.fill(blue.gamma_multiply(0.18)).stroke(egui::Stroke::new(1.0, blue.gamma_multiply(0.6))) } else { b.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())) };
-                        ui.add(b).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                    };
-                    if chip(ui, "Attach selection".into(), chat.attach_recent == Some(false) && chat.attach.is_some(), "Send the text selected in the terminal with your question") {
-                        let t = grab(Grab::Selection);
-                        if t.trim().is_empty() {
-                            chat.error = Some("Nothing is selected in the terminal".into());
-                        } else {
-                            chat.attach = Some(t);
-                            chat.attach_recent = Some(false);
-                        }
-                    }
-                    if chip(ui, format!("Last {RECENT_LINES} lines"), chat.attach_recent == Some(true) && chat.attach.is_some(), "Send the last lines shown in the terminal with your question") {
-                        chat.attach = Some(grab(Grab::Recent));
-                        chat.attach_recent = Some(true);
-                    }
-                });
-            });
             // Enter sends, Shift+Enter is a new line: take the key before the box sees it
             if focused && !busy && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
