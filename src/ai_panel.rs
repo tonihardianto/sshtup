@@ -996,7 +996,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         });
         // one rounded box: the question and the send button
         egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, ring)).corner_radius(14).inner_margin(egui::Margin::symmetric(10, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width() - 2.0);
+            ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             // Enter sends, Shift+Enter is a new line: take the key before the box sees it
             if focused && !busy && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
