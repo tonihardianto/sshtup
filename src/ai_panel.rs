@@ -720,8 +720,12 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                     remove = ui.small_button("×").on_hover_text("Do not send it").clicked();
                 });
             });
-            egui::ScrollArea::vertical().id_salt("ai-attach").max_height(110.0).show(ui, |ui| {
-                crate::ui::multiline_box(ui, egui::Id::new("ai-attach-box"), a, "", 4, false);
+            egui::ScrollArea::vertical().id_salt("ai-attach").max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+                // own box with an exact width: the shared box overflowed its margins here and cut off the first letters
+                egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::BORDER())).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                    let w = (ui.available_width() - 4.0).max(40.0);
+                    ui.add(egui::TextEdit::multiline(a).id(egui::Id::new("ai-attach-box")).frame(egui::Frame::NONE).font(egui::TextStyle::Monospace).desired_rows(4).desired_width(w).margin(egui::Vec2::ZERO));
+                });
             });
             if remove {
                 chat.attach = None;
