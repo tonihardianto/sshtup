@@ -3,10 +3,13 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
-## Unreleased
+## 0.6.0
 
+- **AI panel polish.** A suggested command can be saved with **Add to snippets**. Insert, Copy and Add to snippets are icon buttons on each command block. Replies show **bold**, `code`, headings and bullets. The panel can be resized by dragging its left edge. The mode (Suggest, Ask, DWYOR) is picked from a menu in the panel header. **New chat** (pencil icon) clears the conversation after a confirmation.
+- Closing the AI panel only hides it. The chat stays for as long as the tab is open, and a reply or command in progress carries on. A command that needs your approval waits until you open the panel again.
 - **AI agent modes** (Settings > AI > What the assistant may do), per host: Suggest (default, shows commands only), Ask (runs a command after you click Run) and DWYOR (runs harmless commands by itself; destructive ones still wait for your click). `sudo`, `su`, `doas` and `pkexec` are always refused. Each command runs in a fresh shell on a separate connection, stops after 120 s, at most 15 commands per question, secrets in output are masked before they go to your provider, and every run is logged under Logs. The rules lower the risk but cannot remove it; a dedicated user without sudo is the safest setup.
 - **AI assistant** beside the terminal (the speech bubble at the top right). Choose a provider in Settings > AI: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, or any address that speaks the OpenAI or Anthropic API, with your own key. Ask a question, attach the selected text or the last 100 lines if you want, and press Insert to type a suggested command into the terminal. Nothing runs until you press Enter. The key stays in this computer's vault and is not synced, and the assistant can be turned off per host.
+- Tabs show the session icon, a live title and a spinner while something is working.
 - While dragging inside a group, the dimmed spot now stays on the card you picked up.
 
 ## 0.5.0
