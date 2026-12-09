@@ -243,6 +243,14 @@ pub struct Settings {
     pub ai_modes: Vec<(u64, AiMode)>,
 }
 
+impl AiMode {
+    /// The more careful of two modes (Off < Suggest < Ask < Dwyor).
+    pub fn min_with(self, other: AiMode) -> AiMode {
+        let rank = |m: AiMode| m as u8;
+        if rank(self) <= rank(other) { self } else { other }
+    }
+}
+
 /// How far the AI panel may go on a host.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]

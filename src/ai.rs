@@ -295,11 +295,11 @@ fn http_error(code: u16, body: &str) -> String {
 }
 
 /// Sends the conversation and streams the reply: `Text` pieces, then `Done` or one `Error`.
-pub fn start_chat(cfg: &AiSettings, msgs: Vec<Msg>, ctx: Option<eframe::egui::Context>) -> Job {
+pub fn start_chat(cfg: &AiSettings, msgs: Vec<Msg>, ctx: Option<eframe::egui::Context>, system: &str) -> Job {
     use std::sync::atomic::Ordering;
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let req = chat_request(cfg, SYSTEM, &msgs);
+    let req = chat_request(cfg, system, &msgs);
     let format = cfg.format.clone();
     let (itx, irx) = std::sync::mpsc::channel::<Delta>();
     // the reader blocks on the network, so Stop is answered here instead
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn streams_text_then_done() {
         let (base, req) = serve(SSE, false);
-        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![Msg { user: true, text: "hi".into() }], None);
+        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![Msg { user: true, text: "hi".into() }], None, SYSTEM);
         assert_eq!(collect(&job), [Delta::Text("a".into()), Delta::Text("b".into()), Delta::Done]);
         assert!(req.recv().unwrap().starts_with("POST /v1/chat/completions "));
     }
@@ -545,24 +545,24 @@ mod tests {
     #[test]
     fn http_error_is_shown() {
         let (base, _r) = serve("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: 36\r\n\r\n{\"error\":{\"message\":\"invalid key\"}}\n", false);
-        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None, SYSTEM));
         assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("401") && e.contains("invalid key")), "{got:?}");
         let (base, _r) = serve("HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 4\r\n\r\nnope", false);
-        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None, SYSTEM));
         assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("404") && e.contains("nope")), "{got:?}");
     }
 
     #[test]
     fn redirect_is_not_followed() {
         let (base, _r) = serve("HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:1/\r\nconnection: close\r\ncontent-length: 0\r\n\r\n", false);
-        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None, SYSTEM));
         assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("302")), "{got:?}");
     }
 
     #[test]
     fn stop_flag_ends_the_stream() {
         let (base, _r) = serve("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", true);
-        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None);
+        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None, SYSTEM);
         assert_eq!(job.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Delta::Text("a".into()));
         job.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let t = std::time::Instant::now();

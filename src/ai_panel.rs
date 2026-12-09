@@ -1,7 +1,13 @@
 //! The AI assistant: its page in Settings and the panel beside the terminal.
 
 use crate::ai::{self, AiFormat, Delta, Job, Msg, PRESETS};
+use crate::ai_guard;
 use crate::app::App;
+use crate::model::AiMode;
+use crate::sftp::RunResult;
+use crate::vaultcrypt::{LogKey, LogSink};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrd};
+use std::sync::{Arc, Mutex};
 use crate::ui::{field_label, flat_button, input_box, section_title, submenu_item, text_field_ex, GREEN, MUTED, RED};
 use eframe::egui::{self, RichText};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -116,7 +122,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if st.test.is_none() && flat_button(ui, "Test").clicked() {
-                st.test = Some(ai::start_chat(cfg, vec![Msg { user: true, text: "Reply with OK.".into() }], Some(ui.ctx().clone())));
+                st.test = Some(ai::start_chat(cfg, vec![Msg { user: true, text: "Reply with OK.".into() }], Some(ui.ctx().clone()), ai::SYSTEM));
                 st.test_text.clear();
                 st.test_out = None;
             }
@@ -209,12 +215,104 @@ pub struct Chat {
     error: Option<String>,
     /// The "text leaves this computer" notice is showing.
     confirm: bool,
+    /// What the panel may do on this host; set every frame from the settings.
+    mode: AiMode,
+    agent: AgentState,
+    /// Something to tell the person that is not a model reply (the step limit, a stopped command).
+    note: Option<String>,
+    /// This task's log file, made when the first command runs.
+    log: Arc<Mutex<Option<LogSink>>>,
+}
+
+/// Where an agent task stands: commands sent back so far, a command waiting for a click, and one running.
+#[derive(Default)]
+struct AgentState {
+    steps: u32,
+    pending: Option<(String, String)>,
+    running: Option<Running>,
+}
+
+struct Running {
+    cmd: String,
+    rx: std::sync::mpsc::Receiver<Result<RunResult, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Starts a command and hands back where its result will arrive. It logs the command itself.
+pub type Runner<'a> = &'a dyn Fn(String, Arc<AtomicBool>, Arc<Mutex<Option<LogSink>>>) -> std::sync::mpsc::Receiver<Result<RunResult, String>>;
+
+pub const MAX_STEPS: u32 = 15;
+
+/// What to do with a model reply that has finished.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Done,
+    Run(String),
+    /// A command to show with Run and Skip, and why it needs a click (empty when every command does).
+    Ask(String, String),
+    /// Say this to the model and let it answer.
+    Tell(String),
+    /// End the task and show this to the person.
+    Stop(String),
+}
+
+pub fn next(mode: AiMode, steps: u32, reply: &str) -> Next {
+    if !matches!(mode, AiMode::Ask | AiMode::Dwyor) {
+        return Next::Done;
+    }
+    let told = match ai_guard::run_block(reply) {
+        Ok(None) => return Next::Done,
+        Err(e) => e,
+        Ok(Some(cmd)) => {
+            let v = ai_guard::check(&cmd);
+            match ai_guard::decide(mode, &v) {
+                _ if steps >= MAX_STEPS => String::new(),
+                ai_guard::Decision::Run => return Next::Run(cmd),
+                ai_guard::Decision::AskUser => return Next::Ask(cmd, if let ai_guard::Verdict::Approve(w) = v { w } else { String::new() }),
+                ai_guard::Decision::Refuse => match v {
+                    ai_guard::Verdict::Refused(w) => format!("Command refused: {w}. Nothing was run."),
+                    _ => String::new(),
+                },
+            }
+        }
+    };
+    // the limit ends the task: telling the model would only invite another command
+    if steps >= MAX_STEPS {
+        return Next::Stop(format!("Stopped after {MAX_STEPS} commands (the limit). Send a message to go on."));
+    }
+    Next::Tell(told)
+}
+
+/// Writes one finished command to this task's log, in the same form (and encryption) as session logs.
+pub fn log_run(sink: &Mutex<Option<LogSink>>, title: &str, key: Option<&LogKey>, cmd: &str, res: &Result<RunResult, String>) {
+    let Ok(mut g) = sink.lock() else { return };
+    if g.is_none() {
+        let dir = crate::model::data_dir().join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let mut p = dir.join(format!("{}__AI-agent-{}.log", crate::model::now_secs(), safe));
+        let mut n = 2;
+        while p.exists() {
+            p = dir.join(format!("{}__AI-agent-{}-{}.log", crate::model::now_secs(), safe, n));
+            n += 1;
+        }
+        *g = LogSink::create(&p, key);
+    }
+    let Some(s) = g.as_mut() else { return };
+    let text = match res {
+        Ok(r) => format!("$ {cmd}\n{}\n[{}]\n\n", ai_guard::shorten(&ai_guard::mask_secrets(&r.out), 20_000), if r.timed_out { "stopped after the time limit".to_string() } else if r.stopped { "stopped".to_string() } else { format!("exit code {}", r.code.map(|c| c.to_string()).unwrap_or_else(|| "none".into())) }),
+        Err(e) => format!("$ {cmd}\n[could not run: {e}]\n\n"),
+    };
+    s.write(text.as_bytes());
 }
 
 impl Drop for Chat {
     fn drop(&mut self) {
         if let Some(j) = &self.job {
-            j.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            j.stop.store(true, AtomicOrd::SeqCst);
+        }
+        if let Some(r) = &self.agent.running {
+            r.stop.store(true, AtomicOrd::SeqCst);
         }
     }
 }
@@ -235,9 +333,9 @@ pub enum Grab {
 pub const RECENT_LINES: usize = 100;
 
 impl Chat {
-    /// Takes in what the provider sent since the last frame.
-    fn poll(&mut self) {
-        let Some(job) = &self.job else { return };
+    /// Takes in what the provider sent since the last frame. Returns the reply when it just finished.
+    fn poll(&mut self) -> Option<String> {
+        let job = self.job.as_ref()?;
         let end = loop {
             match job.rx.try_recv() {
                 Ok(Delta::Text(t)) => self.reply.push_str(&t),
@@ -251,9 +349,58 @@ impl Chat {
             None => {}
             // an empty reply (only reasoning came back) is no turn: Anthropic refuses empty content for good
             Some(None) if self.reply.trim().is_empty() => self.fail("No answer".into()),
-            Some(None) => self.finish(None),
+            Some(None) => {
+                self.finish(None);
+                return self.msgs.last().map(|m| m.text.clone());
+            }
             Some(Some(e)) => self.fail(e),
         }
+        None
+    }
+
+    fn system(&self) -> &'static str {
+        if matches!(self.mode, AiMode::Ask | AiMode::Dwyor) { ai_guard::AGENT_SYSTEM } else { ai::SYSTEM }
+    }
+
+    /// Acts on a finished reply: run its command, ask about it, answer the model, or end the task.
+    fn after_reply(&mut self, reply: &str, cfg: &ai::AiSettings, ctx: &egui::Context, runner: Runner) {
+        match next(self.mode, self.agent.steps, reply) {
+            Next::Done => {}
+            Next::Run(cmd) => self.start_run(cmd, runner),
+            Next::Ask(cmd, why) => self.agent.pending = Some((cmd, why)),
+            Next::Tell(m) => self.tell(m, cfg, ctx),
+            Next::Stop(m) => self.note = Some(m),
+        }
+    }
+
+    fn start_run(&mut self, cmd: String, runner: Runner) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let rx = runner(cmd.clone(), stop.clone(), self.log.clone());
+        self.agent.running = Some(Running { cmd, rx, stop });
+    }
+
+    /// Sends the model something it did not hear from the person (a command's result, a refusal) and counts a step.
+    fn tell(&mut self, text: String, cfg: &ai::AiSettings, ctx: &egui::Context) {
+        self.agent.steps += 1;
+        self.msgs.push(Msg { user: true, text });
+        self.reply.clear();
+        self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
+    }
+
+    /// Takes in the result of the running command and passes it on to the model.
+    fn poll_run(&mut self, cfg: &ai::AiSettings, ctx: &egui::Context) {
+        let Some(r) = &self.agent.running else { return };
+        let res = match r.rx.try_recv() {
+            Ok(res) => res,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("it ended without a result".into()),
+        };
+        let cmd = self.agent.running.take().map(|r| r.cmd).unwrap_or_default();
+        let msg = match res {
+            Ok(r) => ai_guard::result_message(&cmd, r.code, &r.out),
+            Err(e) => format!("Command: {cmd}\nThe command could not run: {e}"),
+        };
+        self.tell(msg, cfg, ctx);
     }
 
     /// The provider failed: with nothing back, the question returns to the box to try again; otherwise keep what came.
@@ -295,14 +442,26 @@ impl Chat {
         self.input.clear();
         self.reply.clear();
         self.error = None;
-        self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone())));
+        self.note = None;
+        // a new question is a new task: the step count starts again
+        self.agent = AgentState::default();
+        self.job = Some(ai::start_chat(cfg, self.msgs.clone(), Some(ctx.clone()), self.system()));
     }
 
+    /// Ends whatever is going on: the reply being written, the command running, the command waiting for a click.
     fn stop(&mut self) {
         if let Some(j) = &self.job {
-            j.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            j.stop.store(true, AtomicOrd::SeqCst);
+            self.finish(Some("(stopped)"));
         }
-        self.finish(Some("(stopped)"));
+        if let Some(r) = self.agent.running.take() {
+            // the result is not wanted any more, so it is not sent to the model
+            r.stop.store(true, AtomicOrd::SeqCst);
+            self.note = Some("Stopped. The command was cancelled.".into());
+        }
+        if self.agent.pending.take().is_some() {
+            self.note = Some("Stopped. The command was not run.".into());
+        }
     }
 }
 
@@ -339,10 +498,14 @@ fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, acts: &mut Vec<P
 
 /// The panel beside the terminal. `ready` says why the AI cannot be used, if it cannot.
 #[allow(clippy::too_many_arguments)]
-pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
+pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Result<(), String>, warned: bool, bracketed: bool, mode: AiMode, runner: Runner, mut grab: impl FnMut(Grab) -> String) -> Vec<PanelAct> {
     let mut acts = vec![];
-    chat.poll();
     let ctx = ui.ctx().clone();
+    chat.mode = mode;
+    if let Some(reply) = chat.poll() {
+        chat.after_reply(&reply, cfg, &ctx, runner);
+    }
+    chat.poll_run(cfg, &ctx);
     egui::Frame::new().fill(crate::ui::CARD()).inner_margin(12).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -350,6 +513,11 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             ui.label(RichText::new("AI assistant").size(13.5).strong());
             if ready.is_ok() {
                 ui.label(RichText::new(&cfg.model).size(11.5).color(MUTED()));
+                match mode {
+                    AiMode::Ask => ui.label(RichText::new("Ask").size(11.0).color(MUTED())),
+                    AiMode::Dwyor => ui.label(RichText::new("DWYOR").size(11.0).strong().color(crate::ui::AMBER())),
+                    _ => ui.label(""),
+                };
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::sftp::icon_btn(ui, crate::icons::Icon::Close, true, "Close the panel").clicked() {
@@ -362,8 +530,16 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             if chat.msgs.is_empty() && chat.job.is_none() {
                 note(ui, "Ask about this server. Attach the selected text or the last lines of the terminal when the question is about them.");
             }
-            for m in &chat.msgs {
-                if m.user {
+            let mut run_pending = false;
+            let mut skip_pending = false;
+            for (i, m) in chat.msgs.iter().enumerate() {
+                if m.user && m.text.starts_with("Command: ") {
+                    // what a command printed, sent back to the model: folded, it can be long
+                    let head = m.text.lines().next().unwrap_or("Command").chars().take(60).collect::<String>();
+                    egui::CollapsingHeader::new(RichText::new(head).size(11.5).color(MUTED())).id_salt(("ai-out", i)).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&m.text).monospace().size(11.0)).wrap().selectable(true));
+                    });
+                } else if m.user {
                     egui::Frame::new().fill(crate::ui::BG_WINDOW()).corner_radius(8).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(RichText::new(&m.text).size(12.5)).wrap().selectable(true));
@@ -377,8 +553,37 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 render_reply(ui, &chat.reply, bracketed, &mut acts);
                 ui.spinner();
             }
+            if let Some((cmd, why)) = &chat.agent.pending {
+                egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::AMBER())).corner_radius(8).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let head = if why.is_empty() { "Run this command?".to_string() } else { format!("Needs your approval: {why}") };
+                    ui.label(RichText::new(head).size(12.0).color(crate::ui::AMBER()));
+                    ui.add(egui::Label::new(RichText::new(cmd).monospace().size(12.0)).wrap().selectable(true));
+                    ui.horizontal(|ui| {
+                        run_pending = crate::ui::primary_button(ui, "Run").clicked();
+                        skip_pending = flat_button(ui, "Skip").clicked();
+                    });
+                });
+            }
+            if let Some(r) = &chat.agent.running {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.add(egui::Label::new(RichText::new(format!("Running: {}", r.cmd)).monospace().size(11.5).color(MUTED())).wrap());
+                });
+            }
+            if let Some(n) = &chat.note {
+                ui.label(RichText::new(n).size(12.0).color(crate::ui::AMBER()));
+            }
             if let Some(e) = &chat.error {
                 ui.label(RichText::new(e).size(12.0).color(RED()));
+            }
+            if run_pending {
+                if let Some((cmd, _)) = chat.agent.pending.take() {
+                    chat.start_run(cmd, runner);
+                }
+            } else if skip_pending {
+                chat.agent.pending = None;
+                chat.tell("The user skipped this command.".into(), cfg, &ctx);
             }
         });
 
@@ -419,7 +624,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                 chat.attach = None;
             }
         }
-        let busy = chat.job.is_some();
+        let busy = chat.job.is_some() || chat.agent.running.is_some() || chat.agent.pending.is_some();
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if ui.small_button("Attach selection").clicked() {
@@ -462,6 +667,52 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn block(cmd: &str) -> String {
+        format!("Let me check.\n```sshtup-run\n{cmd}\n```")
+    }
+
+    #[test]
+    fn no_block_means_done() {
+        assert_eq!(next(AiMode::Dwyor, 0, "All good."), Next::Done);
+    }
+
+    #[test]
+    fn auto_runs_in_dwyor_and_asks_in_ask() {
+        assert_eq!(next(AiMode::Dwyor, 0, &block("ls -la")), Next::Run("ls -la".into()));
+        assert!(matches!(next(AiMode::Ask, 0, &block("ls -la")), Next::Ask(c, _) if c == "ls -la"));
+    }
+
+    #[test]
+    fn a_refused_command_is_told_not_run() {
+        assert!(matches!(next(AiMode::Dwyor, 0, &block("cd /x && sudo ls")), Next::Tell(t) if t.contains("sudo") && t.contains("Nothing was run")));
+        assert!(matches!(next(AiMode::Ask, 0, &block("sudo ls")), Next::Tell(_)));
+    }
+
+    #[test]
+    fn destructive_asks_even_in_dwyor() {
+        assert!(matches!(next(AiMode::Dwyor, 0, &block("rm -rf build")), Next::Ask(c, why) if c == "rm -rf build" && !why.is_empty()));
+    }
+
+    #[test]
+    fn two_blocks_are_told_to_send_one() {
+        let two = format!("{}\n{}", block("ls"), block("df"));
+        assert!(matches!(next(AiMode::Dwyor, 0, &two), Next::Tell(t) if t.contains("exactly one")));
+    }
+
+    #[test]
+    fn the_step_limit_ends_the_task() {
+        assert!(matches!(next(AiMode::Dwyor, MAX_STEPS, &block("ls")), Next::Stop(m) if m.contains("limit")));
+        assert!(matches!(next(AiMode::Dwyor, MAX_STEPS - 1, &block("ls")), Next::Run(_)));
+        // a refused or malformed reply at the limit ends the task too, so the model cannot be asked for ever
+        assert!(matches!(next(AiMode::Dwyor, MAX_STEPS, &block("sudo ls")), Next::Stop(_)));
+    }
+
+    #[test]
+    fn suggest_mode_never_runs() {
+        assert_eq!(next(AiMode::Suggest, 0, &block("ls")), Next::Done);
+        assert_eq!(next(AiMode::Off, 0, &block("ls")), Next::Done);
+    }
 
     #[test]
     fn an_empty_reply_leaves_no_empty_turn_and_returns_the_question() {

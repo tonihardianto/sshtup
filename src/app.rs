@@ -1278,7 +1278,7 @@ ui.horizontal(|ui| {
         if c.model.trim().is_empty() {
             return Err("Choose a model first.".into());
         }
-        if host.is_some_and(|h| self.vault.settings.ai_blocked.contains(&h)) {
+        if crate::ai_guard::mode_for(&self.vault.settings, host) == crate::model::AiMode::Off {
             return Err("The AI assistant is off for this host.".into());
         }
         Ok(())
@@ -1301,13 +1301,39 @@ ui.horizontal(|ui| {
         let Some(mut chat) = self.tabs[idx].ai.take() else { return };
         let acts = {
             let t = &self.tabs[ti];
-            let ready = self.ai_ready(t.sess.spec.host_id);
+            let host = t.sess.spec.host_id;
+            let ready = self.ai_ready(host);
+            // a guest tab, and the Local terminal on Windows (no `sh`), never run commands
+            let mode = if t.sess.spec.is_guest() || (cfg!(windows) && host.is_none()) {
+                crate::model::AiMode::Suggest.min_with(crate::ai_guard::mode_for(&self.vault.settings, host))
+            } else {
+                crate::ai_guard::mode_for(&self.vault.settings, host)
+            };
+            let (title, key, ctx0) = (t.title.clone(), self.log_key(), ui.ctx().clone());
+            let runner = |cmd: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, sink: std::sync::Arc<std::sync::Mutex<Option<crate::vaultcrypt::LogSink>>>| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                // None: the Local terminal; Some(None): the host is gone from the vault
+                let cfg = host.map(|h| self.vault.hosts.iter().find(|x| x.id == h).map(|x| self.sftp_cfg(x)));
+                let (title, key, ctx) = (title.clone(), key.clone(), ctx0.clone());
+                std::thread::spawn(move || {
+                    let limit = std::time::Duration::from_secs(120);
+                    let res = match cfg {
+                        None => crate::sftp::run_local_capture(&cmd, limit, &stop),
+                        Some(Some(c)) => crate::sftp::run_remote_capture(&c, &cmd, limit, &stop),
+                        Some(None) => Err("this host is no longer in the vault".to_string()),
+                    };
+                    crate::ai_panel::log_run(&sink, &title, key.as_ref(), &cmd, &res);
+                    let _ = tx.send(res);
+                    ctx.request_repaint();
+                });
+                rx
+            };
             let grab = |g: crate::ai_panel::Grab| match g {
                 crate::ai_panel::Grab::Selection => crate::term::selection_text(&t.sess, &t.view).unwrap_or_default(),
                 crate::ai_panel::Grab::Recent => crate::term::recent_text(&t.sess, crate::ai_panel::RECENT_LINES),
             };
             let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(Pos2::new(x, full.top()), full.max)));
-            crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), grab)
+            crate::ai_panel::panel(&mut pui, &mut chat, &self.vault.settings.ai, ready, self.vault.settings.ai_warned, crate::term::bracketed(&t.sess), mode, &runner, grab)
         };
         self.tabs[idx].ai = Some(chat);
         for a in acts {
