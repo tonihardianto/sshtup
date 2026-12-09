@@ -630,7 +630,10 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
             }
             if chat.job.is_some() {
                 render_reply(ui, &chat.reply, bracketed, &mut acts);
-                ui.spinner();
+                // the text itself shows it is working; the spinner is only for the wait before the first word
+                if chat.reply.is_empty() {
+                    ui.spinner();
+                }
             }
             if let Some((cmd, why)) = &chat.agent.pending {
                 egui::Frame::new().fill(crate::ui::BG_WINDOW()).stroke(egui::Stroke::new(1.0, crate::ui::AMBER())).corner_radius(8).inner_margin(8).show(ui, |ui| {
