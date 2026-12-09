@@ -19,6 +19,18 @@ pub fn mode_for(s: &Settings, host: Option<u64>) -> AiMode {
     }
 }
 
+/// Sets a host's mode (None = the Local terminal). Off goes to the blocked list, as before this had modes.
+pub fn set_mode(s: &mut Settings, host: Option<u64>, mode: AiMode) {
+    let id = host.unwrap_or(0);
+    s.ai_blocked.retain(|x| *x != id);
+    s.ai_modes.retain(|(h, _)| *h != id);
+    if mode == AiMode::Off {
+        s.ai_blocked.push(id);
+    } else {
+        s.ai_modes.push((id, mode));
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
     Refused(String),
@@ -278,6 +290,21 @@ mod tests {
     #[test]
     fn a_run_block_inside_a_longer_fence_is_not_a_command() {
         assert_eq!(run_block("````\n```sshtup-run\nrm -rf /\n```\n````"), Ok(None));
+    }
+
+    #[test]
+    fn set_mode_round_trips_through_mode_for() {
+        let mut s = Settings::default();
+        for m in [AiMode::Ask, AiMode::Dwyor, AiMode::Off, AiMode::Suggest, AiMode::Ask] {
+            set_mode(&mut s, Some(7), m);
+            assert_eq!(mode_for(&s, Some(7)), m);
+        }
+        assert_eq!(s.ai_modes.iter().filter(|(h, _)| *h == 7).count(), 1);
+        set_mode(&mut s, None, AiMode::Dwyor);
+        assert_eq!(mode_for(&s, None), AiMode::Dwyor);
+        set_mode(&mut s, Some(7), AiMode::Off);
+        set_mode(&mut s, Some(7), AiMode::Suggest);
+        assert!(!s.ai_blocked.contains(&7) && mode_for(&s, Some(7)) == AiMode::Suggest);
     }
 
     #[test]

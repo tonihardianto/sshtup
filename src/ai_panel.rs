@@ -22,6 +22,8 @@ pub struct SettingsState {
     models: Option<Receiver<Result<Vec<String>, String>>>,
     model_list: Vec<String>,
     models_err: Option<String>,
+    /// A switch to Ask or DWYOR waiting for the person to confirm.
+    confirm_mode: Option<(Option<u64>, AiMode)>,
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
@@ -159,40 +161,67 @@ impl App {
         }
 
         ui.add_space(14.0);
-        section_title(ui, "OFF FOR THESE HOSTS");
-        note(ui, "The panel cannot be used in terminals to these hosts, for example servers with personal data. Kept on this computer only.");
+        section_title(ui, "WHAT THE ASSISTANT MAY DO");
+        note(ui, "Suggest: it only shows commands. Ask: it runs a command after you click Run. DWYOR (do what you ought to run): it runs harmless commands by itself; destructive ones still wait for your click. In every mode sudo is refused and commands run in a fresh shell. Kept on this computer only.");
         ui.add_space(4.0);
-        let mut remove = None;
-        for id in &self.vault.settings.ai_blocked {
-            let label = self.vault.hosts.iter().find(|h| h.id == *id).map(|h| h.display_label()).unwrap_or_else(|| "(deleted host)".into());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(12.5));
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(*id);
+        let label_of = |m: AiMode| match m {
+            AiMode::Off => "Off",
+            AiMode::Suggest => "Suggest",
+            AiMode::Ask => "Ask",
+            AiMode::Dwyor => "DWYOR",
+        };
+        let mut change: Option<(Option<u64>, AiMode)> = None;
+        let mut rows: Vec<(Option<u64>, String)> = vec![(None, "Local terminal".into())];
+        rows.extend(self.vault.hosts.iter().map(|h| (Some(h.id), h.display_label())));
+        let default = self.vault.settings.ai_default_mode;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Hosts without their own mode").size(12.5));
+            egui::ComboBox::from_id_salt("ai-default-mode").selected_text(label_of(default)).show_ui(ui, |ui| {
+                // DWYOR is chosen per host, never as the default
+                for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask] {
+                    if ui.selectable_label(default == m, label_of(m)).clicked() && default != m {
+                        self.vault.settings.ai_default_mode = m;
+                        self.dirty = true;
+                    }
                 }
             });
-        }
-        let others: Vec<(u64, String)> = self.vault.hosts.iter().filter(|h| !self.vault.settings.ai_blocked.contains(&h.id)).map(|h| (h.id, h.display_label())).collect();
-        let mut add = None;
-        ui.add_enabled_ui(!others.is_empty(), |ui| {
-            ui.menu_button("+ Add host", |ui| {
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for (id, label) in &others {
-                        if submenu_item(ui, label).clicked() {
-                            add = Some(*id);
-                            ui.close();
+        });
+        for (host, label) in &rows {
+            let cur = crate::ai_guard::mode_for(&self.vault.settings, *host);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(12.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt(("ai-mode", host.unwrap_or(0))).selected_text(label_of(cur)).show_ui(ui, |ui| {
+                        for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
+                            if ui.selectable_label(cur == m, label_of(m)).clicked() && cur != m {
+                                change = Some((*host, m));
+                            }
                         }
-                    }
+                    });
                 });
             });
-        });
-        if let Some(id) = remove {
-            self.vault.settings.ai_blocked.retain(|x| *x != id);
-            self.dirty = true;
         }
-        if let Some(id) = add {
-            self.vault.settings.ai_blocked.push(id);
-            self.dirty = true;
+        if let Some((host, m)) = change {
+            if matches!(m, AiMode::Ask | AiMode::Dwyor) {
+                st.confirm_mode = Some((host, m));
+            } else {
+                crate::ai_guard::set_mode(&mut self.vault.settings, host, m);
+                self.dirty = true;
+            }
+        }
+        if let Some((host, m)) = st.confirm_mode {
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} lets the assistant run commands on this {}. Rules reduce the risk but cannot remove it: a command can still change or delete what your login may. A dedicated user without sudo is the safest way. What commands print is sent to your provider.", label_of(m), if host.is_none() { "computer" } else { "host" })).size(12.0).color(crate::ui::AMBER()));
+            ui.horizontal(|ui| {
+                if crate::ui::primary_button(ui, &format!("Turn on {}", label_of(m))).clicked() {
+                    crate::ai_guard::set_mode(&mut self.vault.settings, host, m);
+                    self.dirty = true;
+                    st.confirm_mode = None;
+                }
+                if flat_button(ui, "Cancel").clicked() {
+                    st.confirm_mode = None;
+                }
+            });
         }
         if self.vault.settings.ai != before {
             self.dirty = true;
