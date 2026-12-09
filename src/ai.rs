@@ -220,6 +220,116 @@ pub fn insert_bytes(cmd: &str, bracketed: bool) -> Option<Vec<u8>> {
     Some([b"\x1b[200~".as_slice(), clean.replace('\n', "\r").as_bytes(), b"\x1b[201~"].concat())
 }
 
+pub struct Job {
+    pub rx: std::sync::mpsc::Receiver<Delta>,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn agent(total: Option<std::time::Duration>) -> ureq::Agent {
+    let c = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // a redirect could carry the key somewhere the address check never saw
+        .max_redirects(0)
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(total)
+        .build();
+    ureq::Agent::new_with_config(c)
+}
+
+/// "HTTP 401: invalid key" from an error answer, JSON or not.
+fn http_error(code: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let msg = v["error"]["message"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).map(String::from).unwrap_or_else(|| body.trim().chars().take(300).collect());
+    if msg.is_empty() { format!("HTTP {code}") } else { format!("HTTP {code}: {msg}") }
+}
+
+/// Sends the conversation and streams the reply: `Text` pieces, then `Done` or one `Error`.
+pub fn start_chat(cfg: &AiSettings, msgs: Vec<Msg>, ctx: Option<eframe::egui::Context>) -> Job {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let req = chat_request(cfg, SYSTEM, &msgs);
+    let format = cfg.format.clone();
+    let (itx, irx) = std::sync::mpsc::channel::<Delta>();
+    // the reader blocks on the network, so Stop is answered here instead
+    // shortcut: after Stop the reader lingers until the server sends its next line or closes
+    std::thread::spawn(move || {
+        let req = match req {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = itx.send(Delta::Error(e));
+                return;
+            }
+        };
+        let mut b = agent(None).post(&req.url);
+        for (k, v) in &req.headers {
+            b = b.header(*k, v);
+        }
+        let resp = match b.send(req.body.to_string()) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = itx.send(Delta::Error(format!("Could not reach the provider: {e}")));
+                return;
+            }
+        };
+        let code = resp.status().as_u16();
+        let mut body = resp.into_body();
+        if !(200..300).contains(&code) {
+            let text = body.with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+            let _ = itx.send(Delta::Error(http_error(code, &text)));
+            return;
+        }
+        let mut got = false;
+        for line in std::io::BufRead::lines(std::io::BufReader::new(body.into_reader())) {
+            let Ok(line) = line else { break };
+            let Some(d) = line.strip_prefix("data:").and_then(|data| parse_sse_data(&format, data)) else { continue };
+            let end = !matches!(d, Delta::Text(_));
+            got |= !end;
+            if itx.send(d).is_err() || end {
+                return;
+            }
+        }
+        let _ = itx.send(if got { Delta::Done } else { Delta::Error("No answer".into()) });
+    });
+    let stop2 = stop.clone();
+    std::thread::spawn(move || {
+        while !stop2.load(Ordering::SeqCst) {
+            match irx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(d) => {
+                    let end = !matches!(d, Delta::Text(_));
+                    let sent = tx.send(d).is_ok();
+                    if let Some(c) = &ctx {
+                        c.request_repaint();
+                    }
+                    if !sent || end {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Job { rx, stop }
+}
+
+/// The models the provider lists, sorted. Blocks for up to 20 s.
+pub fn fetch_models(cfg: &AiSettings) -> Result<Vec<String>, String> {
+    let req = models_request(cfg)?;
+    let mut b = agent(Some(std::time::Duration::from_secs(20))).get(&req.url);
+    for (k, v) in &req.headers {
+        b = b.header(*k, v);
+    }
+    let resp = b.call().map_err(|e| format!("Could not reach the provider: {e}"))?;
+    let code = resp.status().as_u16();
+    let text = resp.into_body().with_config().limit(4 * 1024 * 1024).read_to_string().unwrap_or_default();
+    if !(200..300).contains(&code) {
+        return Err(http_error(code, &text));
+    }
+    let ids = parse_models(&text);
+    if ids.is_empty() { Err("The provider listed no models; type the model name instead".into()) } else { Ok(ids) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +413,78 @@ mod tests {
         assert!(insert_bytes("\n \x03", false).is_none());
         let b = insert_bytes("a\nb\x1b[201~\r", true).unwrap();
         assert_eq!(b, b"\x1b[200~a\rb\x1b[201~");
+    }
+
+    /// Answers one request with `reply` and hands back the request line; `hold` keeps the connection open after it.
+    fn serve(reply: &'static str, hold: bool) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let _ = tx.send(first.trim().to_string());
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            if hold {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        });
+        (base, rx)
+    }
+
+    fn collect(job: &Job) -> Vec<Delta> {
+        let mut out = vec![];
+        while let Ok(d) = job.rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            out.push(d);
+        }
+        out
+    }
+
+    const SSE: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\ndata: [DONE]\n\n";
+
+    #[test]
+    fn streams_text_then_done() {
+        let (base, req) = serve(SSE, false);
+        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![Msg { user: true, text: "hi".into() }], None);
+        assert_eq!(collect(&job), [Delta::Text("a".into()), Delta::Text("b".into()), Delta::Done]);
+        assert!(req.recv().unwrap().starts_with("POST /v1/chat/completions "));
+    }
+
+    #[test]
+    fn http_error_is_shown() {
+        let (base, _r) = serve("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: 36\r\n\r\n{\"error\":{\"message\":\"invalid key\"}}\n", false);
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("401") && e.contains("invalid key")), "{got:?}");
+        let (base, _r) = serve("HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 4\r\n\r\nnope", false);
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("404") && e.contains("nope")), "{got:?}");
+    }
+
+    #[test]
+    fn redirect_is_not_followed() {
+        let (base, _r) = serve("HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:1/\r\nconnection: close\r\ncontent-length: 0\r\n\r\n", false);
+        let got = collect(&start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None));
+        assert!(matches!(&got[..], [Delta::Error(e)] if e.contains("302")), "{got:?}");
+    }
+
+    #[test]
+    fn stop_flag_ends_the_stream() {
+        let (base, _r) = serve("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", true);
+        let job = start_chat(&cfg(AiFormat::OpenAi, &base), vec![], None);
+        assert_eq!(job.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Delta::Text("a".into()));
+        job.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t = std::time::Instant::now();
+        while job.rx.recv_timeout(std::time::Duration::from_secs(3)).is_ok() {}
+        assert!(t.elapsed() < std::time::Duration::from_secs(3)); // gone, not still waiting on the server
+    }
+
+    #[test]
+    fn models_from_server() {
+        let (base, _r) = serve("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: 22\r\n\r\n{\"data\":[{\"id\":\"m1\"}]}", false);
+        assert_eq!(fetch_models(&cfg(AiFormat::OpenAi, &base)).unwrap(), ["m1"]);
     }
 }
