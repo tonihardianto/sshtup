@@ -632,12 +632,105 @@ fn badge(ui: &mut egui::Ui, side: f32) {
     ui.painter().add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgb(0x8d, 0xb8, 0xff), egui::Stroke::NONE));
 }
 
+/// A piece of one line: plain, **bold** or `code`.
+#[derive(Debug, PartialEq)]
+struct Span {
+    text: String,
+    bold: bool,
+    code: bool,
+}
+
+/// Splits a line at **bold** and `code`. A marker that is never closed stays as typed (the reply may still be streaming).
+fn spans(line: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = vec![];
+    let mut plain = String::new();
+    let mut rest = line;
+    let flush = |plain: &mut String, out: &mut Vec<Span>| {
+        if !plain.is_empty() {
+            out.push(Span { text: std::mem::take(plain), bold: false, code: false });
+        }
+    };
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("**") {
+            if let Some(end) = r.find("**").filter(|e| *e > 0) {
+                flush(&mut plain, &mut out);
+                out.push(Span { text: r[..end].to_string(), bold: true, code: false });
+                rest = &r[end + 2..];
+                continue;
+            }
+        } else if let Some(r) = rest.strip_prefix('`') {
+            if let Some(end) = r.find('`').filter(|e| *e > 0) {
+                flush(&mut plain, &mut out);
+                out.push(Span { text: r[..end].to_string(), bold: false, code: true });
+                rest = &r[end + 1..];
+                continue;
+            }
+        }
+        let c = rest.chars().next().unwrap_or(' ');
+        plain.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    flush(&mut plain, &mut out);
+    out
+}
+
+#[derive(Debug, PartialEq)]
+enum LineKind {
+    Plain,
+    Heading,
+    Bullet,
+}
+
+/// Recognises a heading (`#`) or a bullet (`-`, `*`) and gives the line without its marker.
+fn line_kind(line: &str) -> (LineKind, String) {
+    let t = line.trim_start();
+    if t.starts_with('#') {
+        let h = t.trim_start_matches('#');
+        if h.starts_with(' ') {
+            return (LineKind::Heading, h.trim().to_string());
+        }
+    }
+    for m in ["- ", "* "] {
+        if let Some(r) = t.strip_prefix(m) {
+            return (LineKind::Bullet, r.trim_end().to_string());
+        }
+    }
+    (LineKind::Plain, line.to_string())
+}
+
+/// Draws a text segment of a reply: headings and bullets, with **bold** and `code` inside.
+fn render_text(ui: &mut egui::Ui, text: &str) {
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            ui.add_space(4.0);
+            continue;
+        }
+        let (kind, body) = line_kind(line);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = ui.available_width();
+        if kind == LineKind::Bullet {
+            job.append("•  ", 0.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: MUTED(), ..Default::default() });
+        }
+        let base = ui.visuals().text_color();
+        for sp in spans(&body) {
+            let size = if kind == LineKind::Heading { 14.0 } else { 12.5 };
+            let fmt = if sp.code {
+                egui::TextFormat { font_id: egui::FontId::monospace(12.0), color: base, background: crate::ui::BG_WINDOW(), ..Default::default() }
+            } else {
+                egui::TextFormat { font_id: egui::FontId::proportional(size), color: if sp.bold || kind == LineKind::Heading { if crate::ui::is_light() { egui::Color32::BLACK } else { egui::Color32::WHITE } } else { base }, ..Default::default() }
+            };
+            job.append(&sp.text, 0.0, fmt);
+        }
+        ui.add(egui::Label::new(job).wrap().selectable(true));
+    }
+}
+
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
 fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
         match seg {
             ai::Seg::Text(t) => {
-                ui.add(egui::Label::new(RichText::new(t).size(12.5)).wrap().selectable(true));
+                render_text(ui, &t);
             }
             ai::Seg::Code { text: cmd, closed } => {
                 // every command looks the same: header bar with the icons, then the text
@@ -1005,6 +1098,30 @@ mod tests {
         drop(tx);
         assert_eq!(c.poll(), None);
         assert!(c.error.is_some());
+    }
+
+    #[test]
+    fn bold_and_code_spans() {
+        let t = |s: &str| spans(s).into_iter().map(|x| (x.text, x.bold, x.code)).collect::<Vec<_>>();
+        assert_eq!(t("plain"), vec![("plain".to_string(), false, false)]);
+        assert_eq!(t("a **b** c"), vec![("a ".into(), false, false), ("b".into(), true, false), (" c".into(), false, false)]);
+        assert_eq!(t("run `ls -l` now"), vec![("run ".into(), false, false), ("ls -l".into(), false, true), (" now".into(), false, false)]);
+        // markers that are not closed yet (a reply still streaming) stay as typed
+        assert_eq!(t("a **b"), vec![("a **b".to_string(), false, false)]);
+        assert_eq!(t("a `b"), vec![("a `b".to_string(), false, false)]);
+        // inside code, ** is just text
+        assert_eq!(t("`a **b** c`"), vec![("a **b** c".to_string(), false, true)]);
+        assert_eq!(t("**4. Hitung IP**"), vec![("4. Hitung IP".to_string(), true, false)]);
+    }
+
+    #[test]
+    fn line_kinds() {
+        assert_eq!(line_kind("## Title"), (LineKind::Heading, "Title".to_string()));
+        assert_eq!(line_kind("- item"), (LineKind::Bullet, "item".to_string()));
+        assert_eq!(line_kind("* item"), (LineKind::Bullet, "item".to_string()));
+        assert_eq!(line_kind("  - nested"), (LineKind::Bullet, "nested".to_string()));
+        assert_eq!(line_kind("text"), (LineKind::Plain, "text".to_string()));
+        assert_eq!(line_kind("**bold** start"), (LineKind::Plain, "**bold** start".to_string()));
     }
 
     #[test]
