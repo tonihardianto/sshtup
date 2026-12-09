@@ -237,6 +237,24 @@ pub struct Settings {
     pub ai_blocked: Vec<u64>,
     /// The notice that sent text leaves this computer has been accepted.
     pub ai_warned: bool,
+    /// What the AI panel may do where a host has no mode of its own. Never `Dwyor`: that is chosen per host.
+    pub ai_default_mode: AiMode,
+    /// Modes per host id; 0 is the Local terminal. A host in `ai_blocked` is off whatever is listed here.
+    pub ai_modes: Vec<(u64, AiMode)>,
+}
+
+/// How far the AI panel may go on a host.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiMode {
+    Off,
+    /// Only shows commands; the person types and runs them.
+    #[default]
+    Suggest,
+    /// Runs a command after the person clicks Run.
+    Ask,
+    /// Runs harmless commands by itself; destructive ones still wait for a click.
+    Dwyor,
 }
 
 /// The two request shapes the AI panel speaks.
@@ -291,6 +309,8 @@ impl Default for Settings {
             ai: AiSettings::default(),
             ai_blocked: Vec::new(),
             ai_warned: false,
+            ai_default_mode: AiMode::Suggest,
+            ai_modes: Vec::new(),
         }
     }
 }

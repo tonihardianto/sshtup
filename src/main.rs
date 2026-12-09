@@ -1,4 +1,5 @@
 mod ai;
+mod ai_guard;
 mod ai_panel;
 mod app;
 mod autocomplete;
