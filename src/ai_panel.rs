@@ -969,9 +969,11 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
         // the attach buttons sit above the box, not in it
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
+                // less padding above and below the text, so the pills are flatter
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 1.0);
                 // small pill buttons, left aligned, as wide as their text; the one in use has a blue edge
                 let chip = |ui: &mut egui::Ui, label: String, on: bool, tip: &str| {
-                    let mut b = egui::Button::new(RichText::new(label).size(11.5)).corner_radius(12).min_size(egui::vec2(0.0, 24.0));
+                    let mut b = egui::Button::new(RichText::new(label).size(11.5)).corner_radius(11).min_size(egui::vec2(0.0, 22.0));
                     if on {
                         b = b.stroke(egui::Stroke::new(1.0, crate::ui::BLUE()));
                     }
