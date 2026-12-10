@@ -46,6 +46,31 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The release file for this platform, if the app can replace itself here. `appimage` is whether the app runs
+/// from an AppImage (a plain Linux install cannot be replaced without root).
+pub fn asset_for(os: &str, arch: &str, appimage: bool) -> Option<&'static str> {
+    match (os, arch, appimage) {
+        ("macos", "aarch64", _) => Some("sshtup-macos-arm64.zip"),
+        ("macos", "x86_64", _) => Some("sshtup-macos-x86_64.zip"),
+        ("linux", "x86_64", true) => Some("sshtup-linux-x86_64.AppImage"),
+        _ => None,
+    }
+}
+
+/// The `.app` that holds the running executable, if it is somewhere the app can be replaced.
+pub fn bundle_of(exe: &Path) -> Result<std::path::PathBuf, String> {
+    const MOVE_IT: &str = "Move SSHTUP to the Applications folder and open it from there, then try again.";
+    if exe.to_string_lossy().contains("AppTranslocation") {
+        return Err(format!("SSHTUP is running from a temporary location. {MOVE_IT}"));
+    }
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).ok_or("SSHTUP is not running from an app bundle, so it cannot replace itself.")?;
+    let parent = bundle.parent().ok_or("SSHTUP is not running from an app bundle, so it cannot replace itself.")?;
+    let probe = parent.join(format!(".sshtup-write-test-{}", std::process::id()));
+    std::fs::File::create(&probe).map_err(|_| format!("SSHTUP cannot write to its own folder. {MOVE_IT}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(bundle.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +131,51 @@ mod tests {
         let f = dir.path().join("abc");
         std::fs::write(&f, "abc").unwrap();
         assert_eq!(sha256_file(&f).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn asset_names_per_platform() {
+        assert_eq!(asset_for("macos", "aarch64", false), Some("sshtup-macos-arm64.zip"));
+        assert_eq!(asset_for("macos", "x86_64", false), Some("sshtup-macos-x86_64.zip"));
+        assert_eq!(asset_for("linux", "x86_64", true), Some("sshtup-linux-x86_64.AppImage"));
+        assert_eq!(asset_for("linux", "x86_64", false), None);
+        assert_eq!(asset_for("windows", "x86_64", false), None);
+    }
+
+    #[test]
+    fn bundle_is_found_from_the_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let macos = dir.path().join("SSHTUP.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        assert_eq!(bundle_of(&macos.join("sshtup")).unwrap(), dir.path().join("SSHTUP.app"));
+    }
+
+    #[test]
+    fn a_bare_binary_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(bundle_of(&dir.path().join("sshtup")).is_err());
+    }
+
+    #[test]
+    fn translocated_app_is_refused() {
+        let err = bundle_of(Path::new("/private/var/folders/x/AppTranslocation/ABC/d/SSHTUP.app/Contents/MacOS/sshtup")).unwrap_err();
+        assert!(err.contains("Applications"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let macos = dir.path().join("SSHTUP.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let res = bundle_of(&macos.join("sshtup"));
+        // root can write anywhere, so only check the refusal when the folder really is read-only for us
+        let read_only = std::fs::File::create(dir.path().join("probe")).is_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if read_only {
+            assert!(res.unwrap_err().contains("Applications"));
+        }
     }
 }
