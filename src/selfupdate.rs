@@ -71,6 +71,33 @@ pub fn bundle_of(exe: &Path) -> Result<std::path::PathBuf, String> {
     Ok(bundle.to_path_buf())
 }
 
+fn remove_any(p: &Path) {
+    if p.is_dir() {
+        let _ = std::fs::remove_dir_all(p);
+    } else {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Puts the finished `new` (a bundle or a single file, in the same folder) in the place of `current`.
+/// The old one is kept as `<current>.old` until the new one is in place, and put back if that fails.
+pub fn swap(current: &Path, new: &Path) -> Result<(), String> {
+    if !new.exists() {
+        return Err("The downloaded update is missing.".into());
+    }
+    let mut old = current.as_os_str().to_owned();
+    old.push(".old");
+    let old = std::path::PathBuf::from(old);
+    remove_any(&old);
+    std::fs::rename(current, &old).map_err(|e| format!("Could not move the old version aside: {e}"))?;
+    if let Err(e) = std::fs::rename(new, current) {
+        let _ = std::fs::rename(&old, current);
+        return Err(format!("Could not put the new version in place: {e}"));
+    }
+    remove_any(&old);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +204,53 @@ mod tests {
         if read_only {
             assert!(res.unwrap_err().contains("Applications"));
         }
+    }
+
+    fn dir_with(path: &Path, marker: &str) {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("marker"), marker).unwrap();
+    }
+
+    #[test]
+    fn swap_replaces_and_cleans_up() {
+        let d = tempfile::tempdir().unwrap();
+        let (cur, new) = (d.path().join("SSHTUP.app"), d.path().join(".new.app"));
+        dir_with(&cur, "old");
+        dir_with(&new, "new");
+        swap(&cur, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(cur.join("marker")).unwrap(), "new");
+        assert!(!new.exists());
+        assert!(!d.path().join("SSHTUP.app.old").exists());
+    }
+
+    #[test]
+    fn swap_keeps_the_old_one_when_the_new_one_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let cur = d.path().join("SSHTUP.app");
+        dir_with(&cur, "old");
+        assert!(swap(&cur, &d.path().join("nope.app")).is_err());
+        assert_eq!(std::fs::read_to_string(cur.join("marker")).unwrap(), "old");
+    }
+
+    #[test]
+    fn swap_works_for_a_single_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (cur, new) = (d.path().join("sshtup.AppImage"), d.path().join(".new"));
+        std::fs::write(&cur, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        swap(&cur, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&cur).unwrap(), "new");
+        assert!(!d.path().join("sshtup.AppImage.old").exists());
+    }
+
+    #[test]
+    fn a_leftover_from_a_crashed_update_does_not_block_the_next_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (cur, new) = (d.path().join("SSHTUP.app"), d.path().join(".new.app"));
+        dir_with(&cur, "old");
+        dir_with(&new, "new");
+        dir_with(&d.path().join("SSHTUP.app.old"), "stale");
+        swap(&cur, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(cur.join("marker")).unwrap(), "new");
     }
 }
