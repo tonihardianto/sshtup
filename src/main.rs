@@ -28,6 +28,7 @@ mod sftp;
 mod sync;
 mod term;
 mod ui;
+mod selfupdate;
 mod update;
 mod vaultcrypt;
 mod wire;

@@ -26,6 +26,7 @@ base64 = "0.23"
 sync-core = { path = "sync-core" }
 sync-client = { path = "sync-client" }
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "async-io"] }
+minisign-verify = "0.3.0"
 
 # Argon2 is slow without optimisation; keep it fast in debug builds too.
 [profile.dev.package.argon2]
@@ -34,7 +35,9 @@ opt-level = 3
 opt-level = 3
 
 [dev-dependencies]
+minisign = "0.10.0"
 sync-server = { path = "sync-server" }
+tempfile = "3.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
