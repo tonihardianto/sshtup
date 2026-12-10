@@ -59,8 +59,9 @@ impl Checker {
         };
         let (me, ctx) = (self.clone(), ctx.clone());
         std::thread::spawn(move || {
+            use crate::selfupdate as su;
             let step = |st: Step| me.set(&ctx, State::Installing(st));
-            let next = match run_install(&tag, &step) {
+            let next = match su::target().and_then(|(current, _)| run_install(RELEASES, &tag, su::KEY, &current, env!("CARGO_PKG_VERSION"), &step)) {
                 Ok(()) => State::ReadyToRestart,
                 Err(e) => State::Failed(e),
             };
@@ -116,18 +117,19 @@ fn fetch_text(url: &str) -> Result<String, String> {
 }
 
 /// The whole update. Nothing on disk changes before the signature and the package hash have both been checked.
-fn run_install(tag: &str, step: &dyn Fn(Step)) -> Result<(), String> {
+/// `releases` is where the release files live, `key` the public key they must be signed with, `current` the app to
+/// replace and `running` the version that is running now.
+fn run_install(releases: &str, tag: &str, key: &str, current: &std::path::Path, running: &str, step: &dyn Fn(Step)) -> Result<(), String> {
     use crate::selfupdate as su;
-    let base = format!("{RELEASES}/{tag}");
+    let base = format!("{releases}/{tag}");
     let sums = fetch_text(&format!("{base}/SHA256SUMS.txt"))?;
     let sig = fetch_text(&format!("{base}/SHA256SUMS.txt.minisig"))?;
-    su::verify_sums(&sums, &sig, tag, su::KEY)?;
-    if !su::should_install(tag, env!("CARGO_PKG_VERSION")) {
+    su::verify_sums(&sums, &sig, tag, key)?;
+    if !su::should_install(tag, running) {
         return Err("That release is not newer than this version, so it was not installed.".into());
     }
     let asset = su::asset_for(std::env::consts::OS, std::env::consts::ARCH, std::env::var_os("APPIMAGE").is_some()).ok_or("This install cannot replace itself.")?;
     let want = su::hash_for(&sums, asset).ok_or("The signed checksums do not list this package.")?;
-    let (current, _) = su::target()?;
     let work = current.parent().ok_or("SSHTUP has no folder to install into.")?.join(".sshtup-update");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("Could not prepare the update: {e}"))?;
@@ -155,7 +157,7 @@ fn run_install(tag: &str, step: &dyn Fn(Step)) -> Result<(), String> {
             }
             pkg
         };
-        su::swap(&current, &new)
+        su::swap(current, &new)
     })();
     let _ = std::fs::remove_dir_all(&work);
     res
@@ -227,5 +229,122 @@ mod tests {
         assert!(is_newer("v1.1", "1.0.5"));
         assert!(is_newer("1.2.0-beta.1", "1.1.0"));
         assert!(!is_newer("nightly", "0.2.1"));
+    }
+
+    /// A tiny HTTP server for the release files: path -> body. Serves until the test ends.
+    #[cfg(target_os = "macos")]
+    fn serve_release(files: std::collections::HashMap<String, Vec<u8>>) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut req = [0u8; 2048];
+                let n = c.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or("").to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                match files.get(&path) {
+                    Some(b) => {
+                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
+                        let _ = c.write_all(b);
+                    }
+                    None => {
+                        let _ = write!(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// A release at `v9.9.0` on a local server, signed with a fresh key. `tamper` changes the zip after it was signed for.
+    /// Returns (base url, public key, the app to be replaced, its temp dir).
+    #[cfg(target_os = "macos")]
+    fn local_release(tamper: bool, comment: &str) -> (String, String, std::path::PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mk = |root: &std::path::Path, marker: &str| {
+            let app = root.join("SSHTUP.app/Contents/MacOS");
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::write(app.join("sshtup"), marker).unwrap();
+        };
+        let src = dir.path().join("src");
+        mk(&src, "NEW");
+        let asset = crate::selfupdate::asset_for(std::env::consts::OS, std::env::consts::ARCH, false).unwrap();
+        let zip = dir.path().join(asset);
+        assert!(std::process::Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(src.join("SSHTUP.app")).arg(&zip).status().unwrap().success());
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let sums = format!("{}  {asset}\n", crate::selfupdate::sha256_file(&zip).unwrap());
+        if tamper {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let sig = minisign::sign(Some(&kp.pk), &kp.sk, sums.as_bytes(), Some(comment), None).unwrap().to_string();
+        let mut files = std::collections::HashMap::new();
+        files.insert("/v9.9.0/SHA256SUMS.txt".to_string(), sums.into_bytes());
+        files.insert("/v9.9.0/SHA256SUMS.txt.minisig".to_string(), sig.into_bytes());
+        files.insert(format!("/v9.9.0/{asset}"), bytes);
+        let installed = dir.path().join("Applications");
+        mk(&installed, "OLD");
+        (serve_release(files), kp.pk.to_box().unwrap().to_string(), installed.join("SSHTUP.app"), dir)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn installed_marker(app: &std::path::Path) -> String {
+        std::fs::read_to_string(app.join("Contents/MacOS/sshtup")).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_signed_release_replaces_the_app() {
+        let (base, key, app, dir) = local_release(false, "sshtup v9.9.0");
+        run_install(&base, "v9.9.0", &key, &app, "0.6.0", &|_| {}).unwrap();
+        assert_eq!(installed_marker(&app), "NEW");
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("Applications")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("SSHTUP.app")], "no work folder or .old left behind");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tampered_package_leaves_the_app_alone() {
+        let (base, key, app, _dir) = local_release(true, "sshtup v9.9.0");
+        let err = run_install(&base, "v9.9.0", &key, &app, "0.6.0", &|_| {}).unwrap_err();
+        assert!(err.contains("signed checksum"), "{err}");
+        assert_eq!(installed_marker(&app), "OLD");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_signature_made_for_another_version_leaves_the_app_alone() {
+        let (base, key, app, _dir) = local_release(false, "sshtup v9.8.0");
+        assert!(run_install(&base, "v9.9.0", &key, &app, "0.6.0", &|_| {}).is_err());
+        assert_eq!(installed_marker(&app), "OLD");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_release_that_is_not_newer_is_not_installed() {
+        let (base, key, app, _dir) = local_release(false, "sshtup v9.9.0");
+        let err = run_install(&base, "v9.9.0", &key, &app, "9.9.0", &|_| {}).unwrap_err();
+        assert!(err.contains("not newer"), "{err}");
+        assert_eq!(installed_marker(&app), "OLD");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_wrong_key_leaves_the_app_alone() {
+        let (base, _key, app, _dir) = local_release(false, "sshtup v9.9.0");
+        let other = minisign::KeyPair::generate_unencrypted_keypair().unwrap().pk.to_box().unwrap().to_string();
+        assert!(run_install(&base, "v9.9.0", &other, &app, "0.6.0", &|_| {}).is_err());
+        assert_eq!(installed_marker(&app), "OLD");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn steps_are_reported_in_order() {
+        let (base, key, app, _dir) = local_release(false, "sshtup v9.9.0");
+        let seen = std::sync::Mutex::new(vec![]);
+        run_install(&base, "v9.9.0", &key, &app, "0.6.0", &|s| seen.lock().unwrap().push(s)).unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![Step::Downloading, Step::Verifying, Step::Installing]);
     }
 }
