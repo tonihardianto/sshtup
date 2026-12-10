@@ -221,6 +221,24 @@ jobs:
         working-directory: packages
         run: sha256sum * > SHA256SUMS.txt
 
+      # The app only installs an update whose checksums carry this signature (see RELEASING.md).
+      - name: Sign the checksums
+        working-directory: packages
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          if [ -z "$MINISIGN_KEY" ]; then
+            echo "The MINISIGN_KEY secret is missing, so this release cannot be signed."
+            exit 1
+          fi
+          sudo apt-get install -y minisign
+          key=$(mktemp)
+          chmod 600 "$key"
+          printf '%s\n' "$MINISIGN_KEY" > "$key"
+          minisign -S -s "$key" -t "sshtup ${GITHUB_REF_NAME}" -m SHA256SUMS.txt
+          rm -f "$key"
+          test -s SHA256SUMS.txt.minisig
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
