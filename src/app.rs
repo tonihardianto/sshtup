@@ -1778,7 +1778,7 @@ impl eframe::App for App {
         if self.lock_screen(ui) {
             return;
         }
-        sync_theme(&ctx, &self.vault.settings.app_theme);
+        sync_theme(&ctx, &self.vault.settings.app_theme, &self.vault.settings.app_scheme);
         self.sync_poll(&ctx);
         if self.term_font != self.vault.settings.font_family || self.ui_font != self.vault.settings.ui_font {
             self.term_font = self.vault.settings.font_family.clone();

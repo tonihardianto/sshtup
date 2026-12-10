@@ -18,26 +18,26 @@ use std::sync::Arc;
 
 #[allow(non_snake_case)]
 fn HDR() -> Color32 {
-    pick(0x272A3C, 0xE9ECF2)
+    crate::ui::derived(0x272A3C, 0xE9ECF2, |p| crate::ui::mix(p.card, p.bg_content, 0.3))
 }
 #[allow(non_snake_case)]
 fn COLHDR() -> Color32 {
-    pick(0x222537, 0xEFF1F6)
+    crate::ui::derived(0x222537, 0xEFF1F6, |p| crate::ui::mix(p.card, p.bg_content, 0.6))
 }
 #[allow(non_snake_case)]
 fn BODY() -> Color32 {
-    pick(0x1B1E30, 0xFAFBFD)
+    crate::ui::derived(0x1B1E30, 0xFAFBFD, |p| if p.light { crate::ui::mix(p.card, p.bg_content, 0.3) } else { crate::ui::mix(p.bg_window, p.bg_content, 0.5) })
 }
 #[allow(non_snake_case)]
 fn HOVER_ROW() -> Color32 {
-    pick(0x23273B, 0xEEF0F6)
+    crate::ui::derived(0x23273B, 0xEEF0F6, |p| crate::ui::mix(p.bg_content, p.card, 0.5))
 }
 const ROW_H: f32 = 40.0;
 const BAR_H: f32 = 44.0;
 /// Secondary text in the rows (dates, sizes, permissions): a little brighter than MUTED so it stays readable.
 #[allow(non_snake_case)]
 fn META() -> Color32 {
-    pick(0xA4A8BC, 0x777C92)
+    crate::ui::derived(0xA4A8BC, 0x777C92, |p| crate::ui::mix(p.muted, p.text, 0.25))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1408,7 +1408,7 @@ fn draw_pane(ui: &mut egui::Ui, rect: Rect, side: Side, lhost: bool, cfg: &Optio
                     let mut rows: Vec<(Rect, String)> = Vec::new();
                     egui::Area::new(egui::Id::new(("sftp_path_ac", remote))).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
                         egui::Frame::new()
-                            .fill(pick(0x25283C, 0xE9ECF3))
+                            .fill(crate::ui::derived(0x25283C, 0xE9ECF3, |p| crate::ui::mix(p.card, p.bg_content, 0.4)))
                             .stroke(Stroke::new(1.0, BORDER()))
                             .corner_radius(8)
                             .inner_margin(4)
@@ -1422,7 +1422,7 @@ fn draw_pane(ui: &mut egui::Ui, rect: Rect, side: Side, lhost: bool, cfg: &Optio
                                 for (i, name) in shown.iter().enumerate() {
                                     let (r, rr) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
                                     if sel == Some(i) {
-                                        ui.painter().rect_filled(r, 5.0, pick(0x2E3A5C, 0xD5E3F7));
+                                        ui.painter().rect_filled(r, 5.0, crate::ui::derived(0x2E3A5C, 0xD5E3F7, |p| crate::ui::mix(p.card, p.blue, 0.3)));
                                     } else if rr.hovered() {
                                         ui.painter().rect_filled(r, 5.0, CARD_HOVER());
                                     }
@@ -1537,8 +1537,8 @@ fn draw_pane(ui: &mut egui::Ui, rect: Rect, side: Side, lhost: bool, cfg: &Optio
         let body_h = (rect.bottom() - ui.cursor().top()).max(10.0);
 
         if let Some(e) = pane.error.clone() {
-            let er = section(ui, w, 34.0, pick(0x3A1F2A, 0xFBE4E6));
-            ui.painter().with_clip_rect(er).text(Pos2::new(er.left() + 14.0, er.center().y), Align2::LEFT_CENTER, e, FontId::proportional(12.0), pick(0xFFB4B4, 0xB02A2E));
+            let er = section(ui, w, 34.0, crate::ui::derived(0x3A1F2A, 0xFBE4E6, |p| crate::ui::mix(p.bg_content, p.red, 0.18)));
+            ui.painter().with_clip_rect(er).text(Pos2::new(er.left() + 14.0, er.center().y), Align2::LEFT_CENTER, e, FontId::proportional(12.0), crate::ui::derived(0xFFB4B4, 0xB02A2E, |p| crate::ui::mix(p.red, p.text, 0.4)));
         }
         if pane.loading && pane.entries.is_empty() {
             let lr = section(ui, w, 60.0, BODY());
@@ -1557,7 +1557,7 @@ fn draw_pane(ui: &mut egui::Ui, rect: Rect, side: Side, lhost: bool, cfg: &Optio
                 let ent = if up_row { None } else { Some(&pane.entries[view[row - has_up as usize]]) };
                 let selected = ent.map(|e| pane.selected.contains(&e.name)).unwrap_or(false);
                 if selected {
-                    p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0x20, 0x91, 0xF6, 56));
+                    p.rect_filled(rect, 0.0, crate::ui::blue_a(56));
                 } else if resp.hovered() {
                     p.rect_filled(rect, 0.0, HOVER_ROW());
                 }
@@ -1702,7 +1702,7 @@ fn draw_status_bar(ui: &mut egui::Ui, rect: Rect, split_x: f32, left: (String, b
     let mut x = rect.right() - 10.0;
     let mut btn = |ui: &mut egui::Ui, label: &str, badge: Option<String>, accent: bool, tip: &str, x: &mut f32| -> bool {
         let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), if accent { TEXT() } else { META() });
-        let bg = badge.map(|b| ui.painter().layout_no_wrap(b, FontId::proportional(11.5), pick(0x9CC9FF, 0x1B6FC9)));
+        let bg = badge.map(|b| ui.painter().layout_no_wrap(b, FontId::proportional(11.5), crate::ui::derived(0x9CC9FF, 0x1B6FC9, |p| if p.light { crate::ui::mix(p.blue, p.blue, 0.0) } else { crate::ui::mix(p.blue, p.text, 0.5) })));
         let bw = bg.as_ref().map_or(0.0, |b| b.size().x + 16.0 + 8.0);
         let w = g.size().x + bw + 20.0;
         let r = Rect::from_min_size(Pos2::new(*x - w, cy - 14.0), Vec2::new(w, 28.0));
@@ -1714,7 +1714,7 @@ fn draw_status_bar(ui: &mut egui::Ui, rect: Rect, split_x: f32, left: (String, b
         ui.painter().galley(Pos2::new(r.left() + 10.0, cy - g.size().y / 2.0), g.clone(), TEXT());
         if let Some(b) = bg {
             let br = Rect::from_min_size(Pos2::new(r.left() + 10.0 + g.size().x + 8.0, cy - 10.0), Vec2::new(b.size().x + 16.0, 20.0));
-            ui.painter().rect_filled(br, 10.0, Color32::from_rgba_unmultiplied(0x20, 0x91, 0xF6, 50));
+            ui.painter().rect_filled(br, 10.0, crate::ui::blue_a(50));
             ui.painter().galley(Pos2::new(br.left() + 8.0, cy - b.size().y / 2.0), b, TEXT());
         }
         *x = r.left() - 4.0;
@@ -1796,7 +1796,7 @@ fn draw_transfers(ui: &mut egui::Ui, rect: Rect, s: &mut SftpState) {
                 p.galley(Pos2::new(r.left() + 16.0, cy + 9.0 - rg.size().y / 2.0), rg, META());
 
                 // bar
-                p.rect_filled(bar_r, 3.0, pick(0x2A2E44, 0xDCE0EA));
+                p.rect_filled(bar_r, 3.0, crate::ui::derived(0x2A2E44, 0xDCE0EA, |p| crate::ui::mix(p.card, p.hover, 0.5)));
                 let (frac, col, state) = match &t.end {
                     None => match (t.total, t.measured()) {
                         (Some(total), true) if total > 0 => {
@@ -1848,7 +1848,7 @@ fn draw_transfers(ui: &mut egui::Ui, rect: Rect, s: &mut SftpState) {
                 if let Some((_, Err(e))) = &t.end {
                     ui.interact(Rect::from_min_max(Pos2::new(state_x - 4.0, r.top()), Pos2::new(state_x + state_w, r.bottom())), ui.id().with(("tr_err", t.id)), Sense::hover()).on_hover_text(e.clone());
                 }
-                ui.painter().line_segment([Pos2::new(r.left() + 16.0, r.bottom()), Pos2::new(r.right() - 16.0, r.bottom())], Stroke::new(1.0, pick(0x25283B, 0xE4E7EE)));
+                ui.painter().line_segment([Pos2::new(r.left() + 16.0, r.bottom()), Pos2::new(r.right() - 16.0, r.bottom())], Stroke::new(1.0, crate::ui::derived(0x25283B, 0xE4E7EE, |p| crate::ui::mix(p.card, p.border, 0.4))));
             }
         });
         if let Some(id) = remove {
@@ -1864,7 +1864,7 @@ fn draw_drag_overlay(ctx: &egui::Context, from: Side, target: Rect, target_name:
     let over = target.contains(pointer);
     ctx.set_cursor_icon(if over { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
     if over {
-        p.rect_filled(target, 0.0, Color32::from_rgba_unmultiplied(0x20, 0x91, 0xF6, 26));
+        p.rect_filled(target, 0.0, crate::ui::blue_a(26));
         p.rect_stroke(target.shrink(2.0), 6.0, Stroke::new(2.0, BLUE()), egui::StrokeKind::Inside);
         let verb = if from == Side::Local { "Upload to" } else { "Download to" };
         let g = p.layout_no_wrap(format!("{} {}", verb, target_name), FontId::proportional(14.0), Color32::WHITE);

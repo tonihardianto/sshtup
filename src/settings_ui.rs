@@ -62,7 +62,8 @@ const TERMINAL: &[Group] = &[
 
 const GENERAL: &[Group] = &[
     Group { title: "Appearance", rows: &[
-        Row { key: "apptheme", title: "App theme", desc: "Colors of the app itself. Terminals keep their own color scheme", also: "dark light mode system look" },
+        Row { key: "apptheme", title: "App theme", desc: "Dark, light, or follow the system. Used by the Default color scheme below", also: "dark light mode system look" },
+        Row { key: "appscheme", title: "App color scheme", desc: "Colors of the app itself. Terminals keep their own color scheme", also: "theme palette nord dracula solarized gruvbox catppuccin tokyo night colors" },
         Row { key: "uifont", title: "Interface font", desc: "The font of menus, labels and buttons. Terminals have their own font", also: "typeface text inter dm sans system" },
     ] },
     Group { title: "Profile", rows: &[Row { key: "name", title: "Your name", desc: "Shown to the others in a shared terminal", also: "profile collaboration avatar" }] },
@@ -95,6 +96,7 @@ fn reset(s: &mut Settings, key: &str) {
     let d = Settings::default();
     match key {
         "apptheme" => s.app_theme = d.app_theme,
+        "appscheme" => s.app_scheme = d.app_scheme,
         "uifont" => s.ui_font = d.ui_font,
         "scheme" => s.color_scheme = d.color_scheme,
         "font" => s.font_family = d.font_family,
@@ -332,6 +334,29 @@ fn control(ui: &mut egui::Ui, key: &str, cx: &mut RowCtx) {
             combo(ui, "uifont", 190.0, current, |ui| {
                 for (k, n) in crate::fonts::UI_FONTS {
                     ch |= ui.selectable_value(&mut s.ui_font, k.to_string(), *n).changed();
+                }
+            });
+        }
+        "appscheme" => {
+            let shown = if s.app_scheme.is_empty() { "Default".to_string() } else { s.app_scheme.clone() };
+            combo(ui, "appscheme", 190.0, &shown, |ui| {
+                if ui.selectable_label(s.app_scheme.is_empty(), "Default (App theme)").clicked() && !s.app_scheme.is_empty() {
+                    s.app_scheme.clear();
+                    ch = true;
+                }
+                for p in crate::appscheme::SCHEMES {
+                    // three small swatches (page, card, accent) in front of the name
+                    let r = ui.selectable_label(s.app_scheme == p.name, format!("            {}", p.name));
+                    for (i, c) in [p.bg_content, p.card, p.blue].into_iter().enumerate() {
+                        let col = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+                        let at = Pos2::new(r.rect.left() + 14.0 + i as f32 * 11.0, r.rect.center().y);
+                        ui.painter().circle_filled(at, 4.5, col);
+                        ui.painter().circle_stroke(at, 4.5, Stroke::new(0.5, MUTED()));
+                    }
+                    if r.clicked() && s.app_scheme != p.name {
+                        s.app_scheme = p.name.to_string();
+                        ch = true;
+                    }
                 }
             });
         }
@@ -920,6 +945,7 @@ mod tests {
                 let mut s = Settings::default();
                 // flip everything a reset could touch, then check the row's reset brings back something
                 s.app_theme = "light".into();
+                s.app_scheme = "Nord".into();
                 s.ui_font = "dmsans".into();
                 s.color_scheme = "x".into();
                 s.font_family = "x".into();

@@ -733,7 +733,7 @@ impl App {
             }
             crate::icons::paint(ui.painter(), Pos2::new(rect.left() + 20.0, rect.center().y), 15.0, crate::icons::Icon::Search, MUTED());
             let chip = Rect::from_center_size(Pos2::new(rect.right() - 12.0 - hint_w / 2.0, rect.center().y), Vec2::new(hint_w, 22.0));
-            ui.painter().rect(chip, 5.0, pick(0x1B1E30, 0xE9ECF2), egui::Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+            ui.painter().rect(chip, 5.0, crate::ui::derived(0x1B1E30, 0xE9ECF2, |p| if p.light { crate::ui::mix(p.bg_content, p.bg_window, 0.6) } else { crate::ui::mix(p.bg_window, p.bg_content, 0.5) }), egui::Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
             ui.painter().galley(Pos2::new(chip.left() + 7.0, chip.center().y - hint_galley.size().y / 2.0), hint_galley, MUTED());
 
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

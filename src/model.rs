@@ -195,6 +195,8 @@ impl Snippet {
 pub struct Settings {
     /// Look of the app itself: "dark", "light" or "system" (the terminal has its own `color_scheme`).
     pub app_theme: String,
+    /// Name of an app colour scheme (see `appscheme.rs`); empty means the default look, which follows `app_theme`.
+    pub app_scheme: String,
     /// "inter", "dmsans", "system" or "default": the font of the app's own text.
     pub ui_font: String,
     pub color_scheme: String,
@@ -288,6 +290,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             app_theme: "dark".into(),
+            app_scheme: String::new(),
             ui_font: "inter".into(),
             color_scheme: DEFAULT_SCHEME.into(),
             font_size: DEFAULT_FONT_SIZE,

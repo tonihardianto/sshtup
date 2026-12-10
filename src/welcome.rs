@@ -53,15 +53,15 @@ enum Go {
 
 #[allow(non_snake_case)]
 fn PRIMARY_FILL() -> Color32 {
-    pick(0x1A2040, 0xE6ECFB)
+    crate::ui::derived(0x1A2040, 0xE6ECFB, |p| crate::ui::mix(p.bg_content, p.blue, 0.18))
 }
 #[allow(non_snake_case)]
 fn LINK() -> Color32 {
-    pick(0x9DA8FF, 0x4756D6)
+    crate::ui::derived(0x9DA8FF, 0x4756D6, |p| if p.light { crate::ui::mix(p.blue, p.text, 0.2) } else { crate::ui::mix(p.blue, p.text, 0.55) })
 }
 #[allow(non_snake_case)]
 fn PILL() -> Color32 {
-    pick(0x2A2D42, 0xE3E6EE)
+    crate::ui::derived(0x2A2D42, 0xE3E6EE, |p| crate::ui::mix(p.card, p.card_hover, 0.4))
 }
 
 /// The key that goes with the shortcut chips: Cmd on a Mac, Ctrl elsewhere.
