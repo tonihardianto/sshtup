@@ -7,14 +7,19 @@ use std::path::Path;
 /// The public key whose private half signs the release checksums (see RELEASING.md).
 pub const KEY: &str = include_str!("update_key.pub");
 
+/// Whether `key` is a real key and not the placeholder that stands in until the maintainer adds one.
+pub fn key_usable(key: &str) -> bool {
+    let k = key.trim();
+    !k.is_empty() && k != "PLACEHOLDER"
+}
+
 /// Checks that `sums` (the release's `SHA256SUMS.txt`) was signed with `key` for exactly this release `tag`
 /// (like `v0.7.0`). The signed comment names the version, so a signature cannot be moved to another release.
 pub fn verify_sums(sums: &str, sig: &str, tag: &str, key: &str) -> Result<(), String> {
-    let key = key.trim();
-    if key.is_empty() || key == "PLACEHOLDER" {
+    if !key_usable(key) {
         return Err("This build has no update key, so updates are not signed yet. Download the new version from the release page.".into());
     }
-    let pk = minisign_verify::PublicKey::decode(key).map_err(|_| "The built-in update key is unreadable.".to_string())?;
+    let pk = minisign_verify::PublicKey::decode(key.trim()).map_err(|_| "The built-in update key is unreadable.".to_string())?;
     let sig = minisign_verify::Signature::decode(sig).map_err(|_| "The release signature is unreadable.".to_string())?;
     pk.verify(sums.as_bytes(), &sig, false).map_err(|_| "The release signature does not match. The update was not installed.".to_string())?;
     if sig.trusted_comment() != format!("sshtup {tag}") {
@@ -132,7 +137,7 @@ pub fn download(url: &str, dest: &Path, cap: u64) -> Result<(), String> {
 /// Whether this install can replace itself: a known file for this platform, and a place that may be written.
 pub fn can_install() -> bool {
     let appimage = std::env::var_os("APPIMAGE").is_some();
-    if asset_for(std::env::consts::OS, std::env::consts::ARCH, appimage).is_none() {
+    if !key_usable(KEY) || asset_for(std::env::consts::OS, std::env::consts::ARCH, appimage).is_none() {
         return false;
     }
     if cfg!(target_os = "macos") {
@@ -201,6 +206,13 @@ mod tests {
         let (_, sig) = sign(SUMS, "sshtup v0.7.0");
         let err = verify_sums(SUMS, &sig, "v0.7.0", "PLACEHOLDER\n").unwrap_err();
         assert!(err.contains("not signed"), "{err}");
+    }
+
+    #[test]
+    fn only_a_real_key_is_usable() {
+        assert!(!key_usable("PLACEHOLDER\n"));
+        assert!(!key_usable("  "));
+        assert!(key_usable("untrusted comment: minisign public key 1\nRWQ...\n"));
     }
 
     #[test]
