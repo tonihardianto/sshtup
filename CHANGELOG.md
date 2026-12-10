@@ -5,7 +5,7 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
-- **App color scheme** in Settings > General > Appearance: Claude Dark and Light (warm greys with a terracotta accent), Nord, Dracula, Solarized Dark and Light, Gruvbox Dark, Catppuccin Mocha and Latte, and Tokyo Night colour the whole app, not only the terminal. **Default** keeps the old Dark, Light or System look. A scheme brings its own light or dark, and the terminal keeps its own color scheme. The accents are nudged so white text stays readable; the themes themselves belong to their authors.
+- **App color scheme** in Settings > General > Appearance: SSHTUP Legacy Dark (the earlier near-black look with amber accents), Claude Dark and Light (warm greys with a terracotta accent), Nord, Dracula, Solarized Dark and Light, Gruvbox Dark, Catppuccin Mocha and Latte, and Tokyo Night colour the whole app, not only the terminal. **Default** keeps the old Dark, Light or System look. A scheme brings its own light or dark, and the terminal keeps its own color scheme. The accents are nudged so white text stays readable; the themes themselves belong to their authors.
 
 ## 0.7.0
 
