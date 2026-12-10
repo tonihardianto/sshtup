@@ -3,6 +3,10 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
+## Unreleased
+
+- **Download and install** in Settings > About: the update is downloaded, checked against a signature made with the project's key, put in place of the running app and started again. It works on macOS (the app must be somewhere you can write, such as Applications) and for the Linux AppImage; other installs keep the link to the release page. macOS asks for your login password once after an update so SSHTUP can read its saved key; choose Always Allow, or Deny to be asked for the master password instead. The first version that has this button is installed by hand.
+
 ## 0.6.0
 
 - **AI panel polish.** A suggested command can be saved with **Add to snippets**. Insert, Copy and Add to snippets are icon buttons on each command block. Replies show **bold**, `code`, headings and bullets. The panel can be resized by dragging its left edge. The mode (Suggest, Ask, DWYOR) is picked from a menu in the panel header. **New chat** (pencil icon) clears the conversation after a confirmation.

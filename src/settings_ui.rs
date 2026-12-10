@@ -663,37 +663,70 @@ impl App {
         });
 
         let update = self.updates.state();
-        let mut check = false;
+        let (mut check, mut install, mut restart) = (false, false, false);
         about_card(ui, "Updates", |ui| {
             about_row(ui, "Status", false, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let busy = update == crate::update::State::Checking;
-                    if ui.add_enabled(!busy, egui::Button::new(RichText::new(if busy { "Checking…" } else { "Check for updates" }).size(12.5)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                    use crate::update::{State, Step};
+                    let busy = matches!(update, State::Checking | State::Installing(_) | State::ReadyToRestart);
+                    if ui.add_enabled(!busy, egui::Button::new(RichText::new(if update == State::Checking { "Checking…" } else { "Check for updates" }).size(12.5)).min_size(Vec2::new(0.0, 30.0))).clicked() {
                         check = true;
                     }
                     ui.add_space(8.0);
                     match &update {
-                        crate::update::State::Idle => {
+                        State::Idle => {
                             ui.label(RichText::new(format!("You have {version}")).size(13.0).color(MUTED()));
                         }
-                        crate::update::State::Checking => {
+                        State::Checking => {
                             ui.spinner();
                         }
-                        crate::update::State::UpToDate => {
+                        State::UpToDate => {
                             ui.label(RichText::new("You are up to date").size(13.0).color(GREEN()));
                         }
-                        crate::update::State::Available { version: v, url } => {
+                        State::Available { version: v, can_install: true, .. } => {
+                            if ui.add(egui::Button::new(RichText::new("Download and install").size(12.5)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                                install = true;
+                            }
+                            ui.label(RichText::new(format!("Version {v} is available")).size(13.0));
+                        }
+                        State::Available { version: v, url, can_install: false } => {
                             ui.hyperlink_to(RichText::new(format!("Version {v} is available — download")).size(13.0), url);
                         }
-                        crate::update::State::Failed(msg) => {
-                            ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(RED())).truncate());
+                        State::Installing(step) => {
+                            ui.spinner();
+                            let t = match step {
+                                Step::Downloading => "Downloading…",
+                                Step::Verifying => "Checking the signature…",
+                                Step::Installing => "Installing…",
+                            };
+                            ui.label(RichText::new(t).size(13.0));
+                        }
+                        State::ReadyToRestart => {
+                            if ui.add(egui::Button::new(RichText::new("Restart now").size(12.5)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                                restart = true;
+                            }
+                            ui.label(RichText::new("Installed. Restart to use it.").size(13.0).color(GREEN()));
+                        }
+                        State::Failed(msg) => {
+                            ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(RED())).truncate()).on_hover_text(msg);
                         }
                     }
                 });
             });
+            if cfg!(target_os = "macos") && matches!(update, crate::update::State::Available { can_install: true, .. }) {
+                about_row(ui, "Note", true, |ui| {
+                    ui.add(egui::Label::new(RichText::new("After the update, macOS asks for your login password so SSHTUP can read its saved key. Enter it and choose Always Allow. If you choose Deny, SSHTUP asks for your master password instead.").size(12.0).color(MUTED())).wrap());
+                });
+            }
         });
         if check {
             self.updates.start(ui.ctx());
+        }
+        if install {
+            self.updates.install(ui.ctx());
+        }
+        if restart {
+            self.updates.restart(ui.ctx());
         }
 
         about_card(ui, "Links", |ui| {
