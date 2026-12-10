@@ -5,6 +5,8 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+## 0.8.0
+
 - **SFTP opens in two panes.** This computer is on the left from the start and the hosts to pick from are on the right; click a host (a blue **Connect** shows on hover) to browse it there. The Actions menu has icons.
 - **Logs** are grouped by date, host or not at all (**Group by**), listed in compact rows with a filter box and a total size. **Delete** shows on hover.
 - **Known Hosts** are shown in three columns. The full fingerprint shows on hover, with a **Remove** button.
