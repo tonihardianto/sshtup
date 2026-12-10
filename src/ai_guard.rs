@@ -31,6 +31,19 @@ pub fn set_mode(s: &mut Settings, host: Option<u64>, mode: AiMode) {
     }
 }
 
+/// Whether the host has a mode of its own (the Local terminal is `None`), rather than following the default.
+pub fn has_own_mode(s: &Settings, host: Option<u64>) -> bool {
+    let id = host.unwrap_or(0);
+    s.ai_blocked.contains(&id) || s.ai_modes.iter().any(|(h, _)| *h == id)
+}
+
+/// Takes the host's own mode away, so it follows the default again.
+pub fn clear_mode(s: &mut Settings, host: Option<u64>) {
+    let id = host.unwrap_or(0);
+    s.ai_blocked.retain(|x| *x != id);
+    s.ai_modes.retain(|(h, _)| *h != id);
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
     Refused(String),
@@ -385,6 +398,21 @@ mod tests {
     #[test]
     fn a_run_block_inside_a_longer_fence_is_not_a_command() {
         assert_eq!(run_block("````\n```sshtup-run\nrm -rf /\n```\n````"), Ok(None));
+    }
+
+    #[test]
+    fn a_host_can_go_back_to_the_default() {
+        let mut s = Settings::default();
+        assert!(!has_own_mode(&s, Some(7)));
+        set_mode(&mut s, Some(7), AiMode::Ask);
+        assert!(has_own_mode(&s, Some(7)));
+        set_mode(&mut s, Some(8), AiMode::Off);
+        assert!(has_own_mode(&s, Some(8)));
+        clear_mode(&mut s, Some(7));
+        clear_mode(&mut s, Some(8));
+        assert!(!has_own_mode(&s, Some(7)) && !has_own_mode(&s, Some(8)));
+        assert_eq!(mode_for(&s, Some(7)), AiMode::Suggest);
+        assert_eq!(mode_for(&s, Some(8)), AiMode::Suggest);
     }
 
     #[test]
