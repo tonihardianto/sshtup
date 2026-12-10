@@ -1,5 +1,5 @@
 //! Colour schemes for the app itself (the terminal has its own, in `schemes.rs`). Each one is the dozen colours the
-//! whole interface is built from. Nord, Dracula, Solarized, Gruvbox, Catppuccin and Tokyo Night are community themes
+//! whole interface is built from. The Claude ones follow Anthropic's brand colours (warm greys, terracotta accent). Nord, Dracula, Solarized, Gruvbox, Catppuccin and Tokyo Night are community themes
 //! that belong to their authors; the accents here are nudged so white text stays readable on them.
 
 pub struct Palette {
@@ -26,6 +26,8 @@ const fn p(name: &'static str, light: bool, c: [u32; 12]) -> Palette {
 
 /// Order of `c`: window, content, card, card hover, hover, border, text, muted, blue, green, red, amber.
 pub const SCHEMES: &[Palette] = &[
+    p("Claude Dark", false, [0x141413, 0x1F1E1D, 0x2B2A27, 0x34332F, 0x403E3A, 0x3A3834, 0xF0EEE6, 0xA8A59A, 0xC4633F, 0x8FA874, 0xE0675F, 0xE0B04A]),
+    p("Claude Light", true, [0xEDEBE1, 0xFAF9F5, 0xFFFFFF, 0xF3F1E9, 0xE8E6DC, 0xDEDBD0, 0x141413, 0x6B6960, 0xC4633F, 0x5A6E42, 0xC23B35, 0x946A12]),
     p("Nord", false, [0x242933, 0x2E3440, 0x3B4252, 0x434C5E, 0x4C566A, 0x4C566A, 0xECEFF4, 0x9AA5BA, 0x5E81AC, 0xA3BE8C, 0xD9747E, 0xEBCB8B]),
     p("Dracula", false, [0x1E1F29, 0x282A36, 0x343746, 0x3D4052, 0x4A4E65, 0x44475A, 0xF8F8F2, 0xA3A9C9, 0x7B5FD1, 0x50FA7B, 0xFF5555, 0xFFB86C]),
     p("Solarized Dark", false, [0x00212B, 0x002B36, 0x073642, 0x0D4150, 0x17505F, 0x1B4D5B, 0xEEE8D5, 0x93A1A1, 0x268BD2, 0x859900, 0xF0504D, 0xB58900]),
