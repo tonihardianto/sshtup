@@ -300,6 +300,7 @@ pub struct SftpState {
     /// The transfer the running operation belongs to, if it is an upload or a download.
     cur_transfer: Option<u64>,
     pub filter: String,
+    show_host_filter: bool,
     pub host: Option<u64>,
     local: Pane,
     remote: Pane,
@@ -1181,26 +1182,31 @@ fn menu_items(ui: &mut egui::Ui, side: Side, lhost: bool, show_hidden: bool, act
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
     ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
     ui.set_min_width(210.0);
-    let t = match (side, lhost) {
-        (Side::Local, false) => "Upload selected",
-        (Side::Local, true) => "Send to right host",
-        (Side::Remote, false) => "Download selected",
-        (Side::Remote, true) => "Send to left host",
+    let (t, ti) = match (side, lhost) {
+        (Side::Local, false) => ("Upload selected", Icon::Upload),
+        (Side::Local, true) => ("Send to right host", Icon::Upload),
+        (Side::Remote, false) => ("Download selected", Icon::Download),
+        (Side::Remote, true) => ("Send to left host", Icon::Download),
     };
-    let mut items: Vec<(&str, SAct)> = vec![(t, SAct::Transfer), ("New folder", SAct::NewFolder), ("Rename", SAct::Rename), ("Delete selected", SAct::Delete), ("Refresh", SAct::Refresh)];
+    let mut items: Vec<(Icon, &str, SAct)> = vec![(Icon::Folder, "Open", SAct::OpenFile(None)), (ti, t, SAct::Transfer), (Icon::FolderPlus, "New folder", SAct::NewFolder), (Icon::Pencil, "Rename", SAct::Rename), (Icon::Trash, "Delete selected", SAct::Delete), (Icon::Sync, "Refresh", SAct::Refresh)];
     if side == Side::Remote {
-        items.push(("Change host", SAct::ChangeHost));
-        items.push(("Disconnect", SAct::Disconnect));
+        items.push((Icon::Host, "Change host", SAct::ChangeHost));
+        items.push((Icon::Power, "Disconnect", SAct::Disconnect));
     } else {
-        items.push((if lhost { "Change host…" } else { "Connect to a host…" }, SAct::ChangeHost));
+        items.push((Icon::Host, if lhost { "Change host…" } else { "Connect to a host…" }, SAct::ChangeHost));
         if lhost {
-            items.push(("Show this computer", SAct::LeftLocal));
+            items.push((Icon::Folder, "Show this computer", SAct::LeftLocal));
         }
     }
-    items.insert(0, ("Open", SAct::OpenFile(None)));
-    for (label, a) in items {
+    // text is pushed right to make room for the icon drawn on its left
+    let row = |ui: &mut egui::Ui, icon: Icon, label: &str| {
+        let r = ui.button(format!("       {label}"));
+        paint(ui.painter(), Pos2::new(r.rect.left() + 20.0, r.rect.center().y), 14.0, icon, MUTED());
+        r
+    };
+    for (icon, label, a) in items {
         if label == "New folder" {
-            ui.menu_button("Open with…", |ui| {
+            icon_menu_button(ui, Icon::File, "Open with…", |ui| {
                 for (k, name) in EDITORS {
                     if ui.button(name).clicked() {
                         acts.push((side, SAct::OpenFile(Some(k.to_string()))));
@@ -1209,14 +1215,14 @@ fn menu_items(ui: &mut egui::Ui, side: Side, lhost: bool, show_hidden: bool, act
                 }
             });
         }
-        if ui.button(label).clicked() {
+        if row(ui, icon, label).clicked() {
             acts.push((side, a));
             ui.close();
         }
         if label == "Refresh" {
             ui.separator();
-            let mark = if show_hidden { "✓  " } else { "     " };
-            if ui.button(format!("{}Hidden files", mark)).clicked() {
+            let (hi, ht) = if show_hidden { (Icon::Eye, "Hide hidden files") } else { (Icon::EyeOff, "Show hidden files") };
+            if row(ui, hi, ht).clicked() {
                 acts.push((side, SAct::ToggleHidden));
                 ui.close();
             }
@@ -2287,7 +2293,7 @@ impl App {
         // demo (screenshot) data: no network, no real folders
         if self.demo && !self.sftp.seeded {
             self.sftp.seeded = true;
-            if let Some(h) = self.vault.hosts.first() {
+            if let Some(h) = self.vault.hosts.first().filter(|_| std::env::var("SSHTUP_DEMO_PICKER").is_err()) {
                 self.sftp.host = Some(h.id);
             }
             let left_h = if std::env::var("SSHTUP_DEMO_LEFT_HOST").is_ok() { self.vault.hosts.get(1).cloned() } else { None };
@@ -2582,29 +2588,98 @@ impl App {
         self.sftp_left_picker(&ctx);
     }
 
+    /// Nothing connected yet: this computer on the left, the hosts to pick from on the right.
     fn sftp_picker(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        page_header(ui, "SFTP", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.sftp.filter).hint_text("Filter hosts").desired_width(220.0).margin(Vec2::new(10.0, 7.0)));
-        });
-        label_muted(ui, "Pick a host to browse its files next to the ones on this computer.");
-        ui.add_space(8.0);
+        if self.sftp.local.path.is_empty() && !self.sftp.local.loading && self.sftp.local.error.is_none() && !self.demo {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+            self.sftp.navigate(Side::Local, home, Mode::Stay, ctx);
+        }
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_rect(full, Sense::hover());
+        let half = (full.width() / 2.0).floor();
+        let left = Rect::from_min_size(full.min, Vec2::new(half, full.height()));
+        let right = Rect::from_min_size(Pos2::new(full.left() + half, full.top()), Vec2::new(full.width() - half, full.height()));
+        let tz = self.tz;
+        let mut acts: Vec<(Side, SAct)> = Vec::new();
+        draw_pane(ui, left, Side::Local, false, &None, &mut self.sftp.local, "Local", "icon:folder", Color32::from_rgb(0x4A, 0x4F, 0x6A), None, tz, &mut acts);
+
         let q = self.sftp.filter.trim().to_lowercase();
         let hosts: Vec<Host> = self.vault.hosts.iter().filter(|h| h.protocol == Protocol::Ssh && (q.is_empty() || h.label.to_lowercase().contains(&q) || h.address.to_lowercase().contains(&q))).cloned().collect();
-        if hosts.is_empty() {
-            empty_state(ui, "No SSH hosts", "Add a host first.");
-        }
         let mut go: Option<Host> = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            let w = ui.available_width().min(760.0) - 1.0;
-            for h in &hosts {
-                let letter = h.display_label().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                let (c, _) = item_card(ui, Vec2::new(w, 56.0), &h.display_label(), &h.description(&self.vault.identities), &letter, icon_color(&h.address), None, "Open", 48.0, false);
-                if c.clicked() {
-                    go = Some(h.clone());
-                }
+        let builder = egui::UiBuilder::new().max_rect(right).layout(Layout::top_down(Align::Min));
+        ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(right.intersect(ui.clip_rect()));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.painter().rect_filled(right, 0.0, BODY());
+            let hr = section(ui, right.width(), 46.0, HDR());
+            let hb = egui::UiBuilder::new().max_rect(hr.shrink2(Vec2::new(14.0, 0.0))).layout(Layout::left_to_right(Align::Center));
+            ui.scope_builder(hb, |ui| {
+                ui.add(egui::Label::new(RichText::new("Choose a host").size(14.5).strong().color(TEXT())));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (fr, fresp) = ui.allocate_exact_size(Vec2::new(66.0, 28.0), Sense::click());
+                    if fresp.hovered() {
+                        ui.painter().rect_filled(fr, 6.0, CARD_HOVER());
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let col = if self.sftp.show_host_filter { BLUE() } else { TEXT() };
+                    paint(ui.painter(), Pos2::new(fr.left() + 13.0, fr.center().y), 14.0, Icon::Search, col);
+                    ui.painter().text(Pos2::new(fr.left() + 26.0, fr.center().y), Align2::LEFT_CENTER, "Filter", FontId::proportional(13.0), col);
+                    if fresp.clicked() {
+                        self.sftp.show_host_filter = !self.sftp.show_host_filter;
+                        if !self.sftp.show_host_filter {
+                            self.sftp.filter.clear();
+                        }
+                    }
+                });
+            });
+            if self.sftp.show_host_filter {
+                let fr = section(ui, right.width(), 38.0, BODY());
+                let fb = egui::UiBuilder::new().max_rect(fr.shrink2(Vec2::new(12.0, 4.0))).layout(Layout::left_to_right(Align::Center));
+                ui.scope_builder(fb, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.sftp.filter).hint_text("Filter by name").desired_width(right.width() - 24.0).margin(Vec2::new(10.0, 6.0)));
+                });
             }
+            ui.add_space(8.0);
+            if hosts.is_empty() {
+                empty_state(ui, "No SSH hosts", "Add a host first.");
+            }
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                let w = right.width() - 24.0;
+                for h in &hosts {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let letter = h.display_label().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                        let (c, _) = item_card(ui, Vec2::new(w, 56.0), &h.display_label(), &h.description(&self.vault.identities), &letter, icon_color(&h.address), None, "", 96.0, false);
+                        // on hover only: a "Connect" pill with the return-key arrow
+                        let rr = Rect::from_center_size(Pos2::new(c.rect.right() - 10.0 - 48.0, c.rect.center().y), Vec2::new(96.0, 26.0));
+                        if c.hovered() {
+                            let p = ui.painter();
+                            p.rect_filled(rr, 6.0, BLUE());
+                            p.text(Pos2::new(rr.left() + 12.0, rr.center().y), Align2::LEFT_CENTER, "Connect", FontId::proportional(12.5), Color32::WHITE);
+                            let o = Pos2::new(rr.right() - 22.0, rr.center().y - 7.0);
+                            let at = |x: f32, y: f32| o + Vec2::new(x, y) * (14.0 / 24.0);
+                            let st = Stroke::new(1.5, Color32::WHITE);
+                            p.add(egui::Shape::line(vec![at(20.0, 4.0), at(20.0, 11.0), at(19.0, 14.0), at(16.0, 15.0), at(4.0, 15.0)], st));
+                            p.add(egui::Shape::line(vec![at(9.0, 10.0), at(4.0, 15.0), at(9.0, 20.0)], st));
+                        }
+                        if c.clicked() {
+                            go = Some(h.clone());
+                        }
+                    });
+                }
+                ui.add_space(12.0);
+            });
         });
+        ui.painter().line_segment([Pos2::new(right.left(), full.top()), Pos2::new(right.left(), full.bottom())], Stroke::new(1.0, BORDER()));
+
+        // no remote side yet: transfers, drags and the left host switch have nothing to act on
+        for (side, a) in acts {
+            if !matches!(a, SAct::Transfer | SAct::ChangeHost | SAct::Disconnect | SAct::DragStart(_) | SAct::LeftLocal) {
+                self.sftp_act(side, a, ctx);
+            }
+        }
+        self.sftp_dialogs(ctx);
         if let Some(h) = go {
             self.sftp_open(&h, ctx);
         }

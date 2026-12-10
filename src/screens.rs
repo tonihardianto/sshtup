@@ -809,25 +809,41 @@ impl App {
         // breadcrumb: only inside a group, where it is the way back up (at the top it would be a label with no use)
         if self.cur_group.is_some() {
             ui.horizontal(|ui| {
-                let r = ui.add(egui::Label::new(RichText::new("All hosts").size(13.0).color(BLUE())).sense(Sense::click()));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let r = ui.add(egui::Label::new(RichText::new("All hosts").size(13.5).color(BLUE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                 self.drop_target(ui, &r, None);
                 if r.clicked() {
                     acts.push(HAct::OpenGroup(None));
                 }
                 let path: Vec<(u64, String)> = self.vault.group_path(self.cur_group).iter().map(|g| (g.id, g.name.clone())).collect();
-                for (id, name) in path {
+                let last = path.len().saturating_sub(1);
+                for (n, (id, name)) in path.into_iter().enumerate() {
                     label_muted(ui, "›");
-                    let r = ui.add(egui::Label::new(RichText::new(name).size(13.0).color(BLUE())).sense(Sense::click()));
-                    self.drop_target(ui, &r, Some(id));
-                    if r.clicked() {
-                        acts.push(HAct::OpenGroup(Some(id)));
+                    if n == last {
+                        // where you are: plain text, not a link
+                        ui.label(RichText::new(name).size(13.5).strong().color(TEXT()));
+                    } else {
+                        let r = ui.add(egui::Label::new(RichText::new(name).size(13.5).color(BLUE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        self.drop_target(ui, &r, Some(id));
+                        if r.clicked() {
+                            acts.push(HAct::OpenGroup(Some(id)));
+                        }
                     }
                 }
-                if q.is_empty() && self.cur_group.is_some() {
+                if q.is_empty() {
                     if let Some(g) = self.cur_group {
-                        if ui.small_button("edit group").clicked() {
-                            acts.push(HAct::EditGroup(g));
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (er, eresp) = ui.allocate_exact_size(Vec2::new(98.0, 28.0), Sense::click());
+                            if eresp.hovered() {
+                                ui.painter().rect_filled(er, 6.0, CARD_HOVER());
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            crate::icons::paint(ui.painter(), Pos2::new(er.left() + 15.0, er.center().y), 14.0, crate::icons::Icon::Pencil, TEXT());
+                            ui.painter().text(Pos2::new(er.left() + 29.0, er.center().y), Align2::LEFT_CENTER, "Edit group", FontId::proportional(13.0), TEXT());
+                            if eresp.clicked() {
+                                acts.push(HAct::EditGroup(g));
+                            }
+                        });
                     }
                 }
             });
@@ -920,6 +936,7 @@ impl App {
                         crate::ui::drag_source(&c, "group", g.id, &g.name, &format!("{} host{}", n, if n == 1 { "" } else { "s" }), "icon:group", icon_color(&g.name));
                         self.drop_target(ui, &c, Some(g.id));
                         c.context_menu(|ui| {
+                            ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
                             if icon_text_button(ui, crate::icons::Icon::Pencil, "Edit").clicked() {
                                 acts.push(HAct::EditGroup(g.id));
                                 ui.close();
@@ -1327,6 +1344,7 @@ impl App {
                 let live = self.forwards_live.contains_key(&f.id);
                 let (c, r) = item_card(ui, Vec2::new(w, 60.0), &f.display_label(&hl), &if f.label.is_empty() { f.kind.name().to_string() } else { f.describe(&hl) }, "icon:forward", icon_color(f.kind.name()), if live { Some(GREEN()) } else { None }, if live { "Stop" } else { "Start" }, 56.0, false);
                 c.context_menu(|ui| {
+                    ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
                     if icon_text_button(ui, crate::icons::Icon::Pencil, "Edit").clicked() {
                         edit = Some(f.clone());
                         ui.close();
@@ -1362,6 +1380,7 @@ impl App {
         let mut new_s = false;
         let mut run: Option<u64> = None;
         let mut edit: Option<Snippet> = None;
+        let mut del: Option<u64> = None;
         page_header(ui, "Snippets", |ui| {
             if primary_button(ui, "+ New Snippet").clicked() {
                 new_s = true;
@@ -1377,11 +1396,17 @@ impl App {
                 let first = s.script.lines().next().unwrap_or("").to_string();
                 let (c, r) = item_card(ui, Vec2::new(w, 60.0), &s.display_label(), &format!("{}{}", first, self.team_tag("snippet", s.id)), "icon:snippet", icon_color(&s.label), None, "Run", 48.0, false);
                 c.context_menu(|ui| {
+                    // same padding the rows below get from move_menu, so the icon of the first row clears its text
+                    ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
                     if icon_text_button(ui, crate::icons::Icon::Pencil, "Edit").clicked() {
                         edit = Some(s.clone());
                         ui.close();
                     }
                     self.move_menu(ui, "snippet", s.id);
+                    if icon_text_button(ui, crate::icons::Icon::Trash, "Delete").clicked() {
+                        del = Some(s.id);
+                        ui.close();
+                    }
                 });
                 if r.clicked() {
                     run = Some(s.id);
@@ -1404,6 +1429,9 @@ impl App {
             } else {
                 self.notify("Open a terminal first, then run the snippet".into(), AMBER());
             }
+        }
+        if let Some(id) = del {
+            self.confirm = Some(Del::Snippet(id));
         }
         if new_s {
             self.editor = Editor::Snippet(Snippet::default());
@@ -1458,13 +1486,31 @@ impl App {
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            let w = ui.available_width().min(860.0) - 1.0;
-            for (i, r) in rows.iter().enumerate() {
-                let (_, x) = item_card(ui, Vec2::new(w, 56.0), &r.host, &format!("{}  {}", r.kind, r.fingerprint), "icon:shield", icon_color(&r.host), None, "Remove", 64.0, false);
-                if x.clicked() {
-                    del = Some(i);
+            // three columns; the last row may hold fewer
+            let w = ((ui.available_width() - 16.0) / 3.0).floor() - 1.0;
+            ui.horizontal_wrapped(|ui| {
+                for (i, r) in rows.iter().enumerate() {
+                    let (c, x) = item_card(ui, Vec2::new(w, 56.0), &r.host, &format!("{}  {}", r.kind, r.fingerprint), "icon:shield", icon_color(&r.host), None, "", 84.0, false);
+                    // the full fingerprint and the Remove button show on hover only
+                    let hov = c.hovered() || x.hovered();
+                    if hov {
+                        let rr = Rect::from_center_size(Pos2::new(c.rect.right() - 10.0 - 42.0, c.rect.center().y), Vec2::new(84.0, 26.0));
+                        let p = ui.painter();
+                        p.rect_filled(rr, 6.0, RED());
+                        crate::icons::paint(p, Pos2::new(rr.left() + 15.0, rr.center().y), 14.0, crate::icons::Icon::Trash, Color32::WHITE);
+                        p.text(Pos2::new(rr.left() + 28.0, rr.center().y), Align2::LEFT_CENTER, "Remove", FontId::proportional(12.5), Color32::WHITE);
+                        if x.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                    }
+                    if !r.fingerprint.is_empty() {
+                        c.on_hover_text(format!("{}\n{}\n{}", r.host, r.kind, r.fingerprint));
+                    }
+                    if x.clicked() {
+                        del = Some(i);
+                    }
                 }
-            }
+            });
         });
         if let Some(i) = del {
             self.confirm = Some(Del::KnownHost(i));
@@ -1523,27 +1569,126 @@ impl App {
             .unwrap_or_default();
         files.sort_by_key(|f| std::cmp::Reverse(f.2));
         files.truncate(300);
+        let total: u64 = files.iter().map(|f| f.1).sum();
+        let count = files.len();
+        let mut toggle_filter = false;
         page_header(ui, "Logs", |ui| {
-            label_muted(ui, "Every terminal session is recorded here");
+            let (fr, fresp) = ui.allocate_exact_size(Vec2::new(66.0, 28.0), Sense::click());
+            if fresp.hovered() {
+                ui.painter().rect_filled(fr, 6.0, CARD_HOVER());
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let col = if self.log_filter_open { BLUE() } else { TEXT() };
+            crate::icons::paint(ui.painter(), Pos2::new(fr.left() + 13.0, fr.center().y), 14.0, crate::icons::Icon::Search, col);
+            ui.painter().text(Pos2::new(fr.left() + 26.0, fr.center().y), Align2::LEFT_CENTER, "Filter", FontId::proportional(13.0), col);
+            toggle_filter = fresp.clicked();
+            label_muted(ui, &format!("{} log{}  ·  {}", count, if count == 1 { "" } else { "s" }, fmt_size(total)));
         });
+        if toggle_filter {
+            self.log_filter_open = !self.log_filter_open;
+            if !self.log_filter_open {
+                self.log_filter.clear();
+            }
+        }
+        let names = ["Date", "Host", "None"];
+        let (gr, gresp) = ui.allocate_exact_size(Vec2::new(132.0, 28.0), Sense::click());
+        let open_now = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&gresp));
+        if gresp.hovered() || open_now {
+            ui.painter().rect_filled(gr, 6.0, CARD_HOVER());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().text(Pos2::new(gr.left() + 10.0, gr.center().y), Align2::LEFT_CENTER, format!("Group by {}", names[self.log_group as usize]), FontId::proportional(13.0), TEXT());
+        crate::icons::paint(ui.painter(), Pos2::new(gr.right() - 14.0, gr.center().y), 11.0, crate::icons::Icon::ChevDown, MUTED());
+        egui::Popup::menu(&gresp).gap(6.0).align(egui::RectAlign::BOTTOM_START).show(|ui| {
+            ui.set_min_width(160.0);
+            ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, n) in names.iter().enumerate() {
+                let on = self.log_group as usize == i;
+                let label = RichText::new(format!("{}{}", n, if on { "   ✓" } else { "" })).color(if on { BLUE() } else { TEXT() });
+                if ui.button(label).clicked() {
+                    self.log_group = i as u8;
+                    ui.close();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if self.log_filter_open {
+            ui.add(egui::TextEdit::singleline(&mut self.log_filter).hint_text("Filter by name").desired_width(ui.available_width()).margin(Vec2::new(10.0, 6.0)));
+            ui.add_space(8.0);
+        }
+        let q = self.log_filter.trim().to_lowercase();
+        let title_of = |p: &std::path::Path| {
+            let name = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            name.split_once("__").map(|x| x.1.to_string()).unwrap_or(name)
+        };
+        files.retain(|f| q.is_empty() || title_of(&f.0).to_lowercase().contains(&q));
         if files.is_empty() {
-            empty_state(ui, "No session logs yet", "Connect to a host or open a local terminal and its output will be saved.");
+            if count == 0 {
+                empty_state(ui, "No session logs yet", "Connect to a host or open a local terminal and its output will be saved.");
+            } else {
+                empty_state(ui, "No logs match", "Try another name.");
+            }
         }
         let mut open: Option<std::path::PathBuf> = None;
         let mut del: Option<std::path::PathBuf> = None;
+        let today = (now_secs() as i64 + self.tz).div_euclid(86400);
+        let mode = self.log_group;
+        let mut per_host: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        if mode == 1 {
+            // hosts together (A to Z), newest first inside each; the sort is stable
+            for f in &files {
+                *per_host.entry(title_of(&f.0)).or_default() += 1;
+            }
+            files.sort_by_key(|f| title_of(&f.0).to_lowercase());
+        }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            let w = ui.available_width().min(860.0) - 1.0;
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+            let w = ui.available_width() - 1.0;
+            let mut last_key = String::new();
             for (p, size, t) in &files {
-                let name = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let title = name.split_once("__").map(|x| x.1.to_string()).unwrap_or(name.clone());
-                let (c, x) = item_card(ui, Vec2::new(w, 56.0), &title, &format!("{}  ·  {}", fmt_time(*t, self.tz), fmt_size(*size)), "icon:logs", icon_color(&title), None, "Delete", 56.0, false);
+                let day = (*t as i64 + self.tz).div_euclid(86400);
+                let head = match mode {
+                    0 => Some(match today - day {
+                        0 => "Today".to_string(),
+                        1 => "Yesterday".to_string(),
+                        _ => fmt_time(*t, self.tz).chars().take(10).collect(),
+                    }),
+                    1 => {
+                        let n = title_of(p);
+                        Some(format!("{}  ·  {}", n, per_host.get(&n).copied().unwrap_or(0)))
+                    }
+                    _ => None,
+                };
+                if let Some(head) = head {
+                    if head != last_key {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(head.as_str()).size(12.0).strong().color(MUTED()));
+                        last_key = head;
+                    }
+                }
+                let title = title_of(p);
+                let (c, x) = item_card(ui, Vec2::new(w, 44.0), &title, "", "icon:logs", icon_color(&title), None, "", 84.0, false);
+                let hov = c.hovered() || x.hovered();
+                let rr = Rect::from_center_size(Pos2::new(c.rect.right() - 10.0 - 42.0, c.rect.center().y), Vec2::new(84.0, 26.0));
+                let pt = ui.painter();
+                let meta = format!("{}  ·  {}", fmt_time(*t, self.tz).chars().skip(if mode == 0 { 11 } else { 0 }).collect::<String>(), fmt_size(*size));
+                pt.text(Pos2::new(rr.left() - 12.0, rr.center().y), Align2::RIGHT_CENTER, meta, FontId::proportional(12.0), MUTED());
+                if hov {
+                    pt.rect_filled(rr, 6.0, RED());
+                    crate::icons::paint(pt, Pos2::new(rr.left() + 15.0, rr.center().y), 14.0, crate::icons::Icon::Trash, Color32::WHITE);
+                    pt.text(Pos2::new(rr.left() + 28.0, rr.center().y), Align2::LEFT_CENTER, "Delete", FontId::proportional(12.5), Color32::WHITE);
+                    if x.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
                 if x.clicked() {
                     del = Some(p.clone());
                 } else if c.clicked() {
                     open = Some(p.clone());
                 }
             }
+            ui.add_space(12.0);
         });
         if let Some(p) = open {
             let mut bytes = std::fs::read(&p).unwrap_or_default();
