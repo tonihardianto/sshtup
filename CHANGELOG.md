@@ -5,6 +5,10 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+- **SFTP opens in two panes.** This computer is on the left from the start and the hosts to pick from are on the right; click a host (a blue **Connect** shows on hover) to browse it there. The Actions menu has icons.
+- **Logs** are grouped by date, host or not at all (**Group by**), listed in compact rows with a filter box and a total size. **Delete** shows on hover.
+- **Known Hosts** are shown in three columns. The full fingerprint shows on hover, with a **Remove** button.
+- Snippets can be deleted from the right-click menu. The Edit item in the right-click menus of snippets, groups and port forwards no longer overlaps its icon, and the path inside a group shows where you are and has an **Edit group** button.
 - **App color scheme** in Settings > General > Appearance: SSHTUP Legacy Dark (the earlier near-black look with amber accents), Nord, Dracula, Solarized Dark and Light, Gruvbox Dark, Catppuccin Mocha and Latte, and Tokyo Night colour the whole app, not only the terminal. **Default** keeps the old Dark, Light or System look. A scheme brings its own light or dark, and the terminal keeps its own color scheme. The accents are nudged so white text stays readable; the themes themselves belong to their authors.
 
 ## 0.7.0

@@ -163,6 +163,10 @@ pub struct App {
     pub tz: i64,
     pub shot: Option<ShotState>,
     pub log_view: Option<(PathBuf, String)>,
+    pub log_filter: String,
+    pub log_filter_open: bool,
+    /// How the log list is grouped: 0 date, 1 host, 2 not at all.
+    pub log_group: u8,
     pub confirm: Option<Del>,
     pub confirm_import: bool,
     pub settings_tab: u8,
@@ -324,6 +328,9 @@ impl App {
             tz: local_tz_offset(),
             shot: shot.map(|path| ShotState { path, frames: 0, requested: false, image: Arc::new(Mutex::new(None)) }),
             log_view: None,
+            log_filter: String::new(),
+            log_filter_open: false,
+            log_group: 0,
             confirm: None,
             confirm_import: false,
             settings_tab: 1,
@@ -1824,7 +1831,7 @@ impl eframe::App for App {
                     let r = ui.available_rect_before_wrap();
                     ui.painter().rect_filled(egui::Rect::from_min_size(r.min, Vec2::splat(12.0)), 0.0, BG_WINDOW());
                 }
-                let browser = self.screen == Screen::Sftp && self.sftp.host.is_some();
+                let browser = self.screen == Screen::Sftp;
                 let margin = if browser { Margin::ZERO } else { Margin::symmetric(24, 18) };
                 egui::CentralPanel::default().frame(Frame::new().fill(BG_CONTENT()).corner_radius(CornerRadius { nw: 12, ..Default::default() }).inner_margin(margin)).show(ui, |ui| {
                     match self.screen {
