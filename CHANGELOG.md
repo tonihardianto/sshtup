@@ -3,9 +3,11 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
-## Unreleased
+## 0.7.0
 
 - **Download and install** in Settings > About: the update is downloaded, checked against a signature made with the project's key, put in place of the running app and started again. It works on macOS (the app must be somewhere you can write, such as Applications) and for the Linux AppImage; other installs keep the link to the release page. macOS asks for your login password once after an update so SSHTUP can read its saved key; choose Always Allow, or Deny to be asked for the master password instead. The first version that has this button is installed by hand.
+- Settings > AI: the per-host assistant modes list shows only the hosts that have a mode of their own, each with a **Use default** button. A search box finds any other host to give it one.
+- Release files are now signed. 0.7.0 is the first version with **Download and install**, so it is installed by hand once; later versions can update from inside the app.
 
 ## 0.6.0
 
