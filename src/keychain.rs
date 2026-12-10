@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 #[allow(non_snake_case)]
 fn PILL() -> Color32 {
-    pick(0x2A2D42, 0xE3E6EE)
+    crate::ui::derived(0x2A2D42, 0xE3E6EE, |p| crate::ui::mix(p.card, p.card_hover, 0.4))
 }
 #[allow(non_snake_case)]
 fn WELL() -> Color32 {
-    pick(0x1E2236, 0xEEF0F5)
+    crate::ui::derived(0x1E2236, 0xEEF0F5, |p| crate::ui::mix(p.bg_content, p.bg_content, 0.0))
 }
 const ROW_H: f32 = 64.0;
 const PANEL_W: f32 = 372.0;
@@ -618,7 +618,7 @@ fn warning_box(ui: &mut egui::Ui, text: &str) {
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
             crate::icons::paint(ui.painter(), r.center() + Vec2::new(0.0, 2.0), 16.0, Icon::Alert, AMBER());
-            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pick(0xF0D59A, 0x7A4A06))).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(crate::ui::derived(0xF0D59A, 0x7A4A06, |p| crate::ui::mix(p.amber, p.text, 0.45)))).wrap());
         });
     });
 }

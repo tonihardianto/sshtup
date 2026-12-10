@@ -2,6 +2,7 @@ mod ai;
 mod ai_guard;
 mod ai_panel;
 mod app;
+mod appscheme;
 mod autocomplete;
 mod card;
 mod collab;

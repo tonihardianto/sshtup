@@ -604,7 +604,7 @@ pub(crate) fn cmd_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, enabled: boo
     if let Some(f) = fill {
         ui.painter().rect_filled(rect, 8.0, f);
     }
-    let col = if !enabled { MUTED().linear_multiply(0.45) } else if accent { egui::Color32::from_rgb(0x8d, 0xb8, 0xff) } else if hot { crate::ui::TEXT() } else { MUTED() };
+    let col = if !enabled { MUTED().linear_multiply(0.45) } else if accent { accent_blue() } else if hot { crate::ui::TEXT() } else { MUTED() };
     crate::icons::paint(ui.painter(), rect.center(), 15.0, icon, col);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     resp.on_hover_text(tip)
@@ -668,7 +668,7 @@ fn code_block(ui: &mut egui::Ui, cmd: &str, closed: bool, bracketed: bool, agent
         if long {
             ui.separator();
             let label = if open { "Collapse".to_string() } else { format!("Show all · {n_lines} lines") };
-            let r = ui.add_sized([ui.available_width(), 32.0], egui::Button::new(RichText::new(label).size(11.5).color(egui::Color32::from_rgb(0xa9, 0xc9, 0xff))).frame(false));
+            let r = ui.add_sized([ui.available_width(), 32.0], egui::Button::new(RichText::new(label).size(11.5).color(link_blue())).frame(false));
             if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
             }
@@ -683,7 +683,7 @@ fn badge(ui: &mut egui::Ui, side: f32) {
     ui.painter().rect_filled(r, side * 0.28, blue.gamma_multiply(0.22));
     let (c, k) = (r.center(), side * 0.28);
     let pts = vec![c + egui::vec2(0.0, -k), c + egui::vec2(k * 0.28, -k * 0.28), c + egui::vec2(k, 0.0), c + egui::vec2(k * 0.28, k * 0.28), c + egui::vec2(0.0, k), c + egui::vec2(-k * 0.28, k * 0.28), c + egui::vec2(-k, 0.0), c + egui::vec2(-k * 0.28, -k * 0.28)];
-    ui.painter().add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgb(0x8d, 0xb8, 0xff), egui::Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(pts, accent_blue(), egui::Stroke::NONE));
 }
 
 /// A piece of one line: plain, **bold** or `code`.
@@ -823,7 +823,7 @@ fn mode_pill(ui: &mut egui::Ui, mode: AiMode, pickable: bool) -> Option<AiMode> 
                 if on {
                     // a check mark on the mode in use
                     let c = egui::pos2(r.right() - 16.0, r.center().y);
-                    let st = egui::Stroke::new(1.6, egui::Color32::from_rgb(0x8d, 0xb8, 0xff));
+                    let st = egui::Stroke::new(1.6, accent_blue());
                     ui.painter().line_segment([c + egui::vec2(-4.5, 0.5), c + egui::vec2(-1.5, 3.5)], st);
                     ui.painter().line_segment([c + egui::vec2(-1.5, 3.5), c + egui::vec2(4.5, -3.5)], st);
                 }
@@ -845,6 +845,21 @@ fn visible_rows(rows: &[(Option<u64>, String)], own: &dyn Fn(Option<u64>) -> boo
     let hits: Vec<usize> = (0..rows.len()).filter(|&i| if q.is_empty() { own(rows[i].0) } else { rows[i].1.to_lowercase().contains(&q) }).collect();
     let more = hits.len().saturating_sub(limit);
     (hits.into_iter().take(limit).collect(), more)
+}
+
+/// The blue of the small accent icons and ticks: light on the dark looks, the scheme's own blue on light ones.
+fn accent_blue() -> egui::Color32 {
+    crate::ui::derived(0x8DB8FF, 0x1B6FC9, |p| if p.light { crate::ui::mix(p.blue, p.blue, 0.0) } else { crate::ui::mix(p.blue, p.text, 0.45) })
+}
+
+/// The blue of link-like text on a blue-tinted button.
+fn link_blue() -> egui::Color32 {
+    crate::ui::derived(0xA9C9FF, 0x1B6FC9, |p| if p.light { crate::ui::mix(p.blue, p.blue, 0.0) } else { crate::ui::mix(p.blue, p.text, 0.55) })
+}
+
+/// The fill of the user's message bubble. Its text is white, so it stays a dark enough blue.
+fn bubble_blue() -> egui::Color32 {
+    crate::ui::derived(0x2B4FA8, 0x2B4FA8, |p| crate::ui::mix(p.blue, 0x000000, 0.2))
 }
 
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
@@ -934,7 +949,7 @@ pub fn panel(ui: &mut egui::Ui, chat: &mut Chat, cfg: &ai::AiSettings, ready: Re
                         }
                         if !q.trim().is_empty() {
                             let maxw = (ui.available_width() * 0.85).max(80.0);
-                            egui::Frame::new().fill(egui::Color32::from_rgb(0x2b, 0x4f, 0xa8)).corner_radius(egui::CornerRadius { nw: 14, ne: 14, sw: 14, se: 4 }).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            egui::Frame::new().fill(bubble_blue()).corner_radius(egui::CornerRadius { nw: 14, ne: 14, sw: 14, se: 4 }).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_max_width(maxw - 24.0);
                                 ui.add(egui::Label::new(RichText::new(&q).size(12.5).color(egui::Color32::WHITE)).wrap().selectable(true));
                             });

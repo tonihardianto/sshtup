@@ -3,6 +3,10 @@
 All notable changes to SSHTUP. Versions are the tags of the
 [releases](https://github.com/tonihardianto/sshtup/releases).
 
+## Unreleased
+
+- **App color scheme** in Settings > General > Appearance: SSHTUP Legacy Dark (the earlier near-black look with amber accents), Nord, Dracula, Solarized Dark and Light, Gruvbox Dark, Catppuccin Mocha and Latte, and Tokyo Night colour the whole app, not only the terminal. **Default** keeps the old Dark, Light or System look. A scheme brings its own light or dark, and the terminal keeps its own color scheme. The accents are nudged so white text stays readable; the themes themselves belong to their authors.
+
 ## 0.7.0
 
 - **Download and install** in Settings > About: the update is downloaded, checked against a signature made with the project's key, put in place of the running app and started again. It works on macOS (the app must be somewhere you can write, such as Applications) and for the Linux AppImage; other installs keep the link to the release page. macOS asks for your login password once after an update so SSHTUP can read its saved key; choose Always Allow, or Deny to be asked for the master password instead. The first version that has this button is installed by hand.

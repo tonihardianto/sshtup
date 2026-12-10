@@ -2,10 +2,49 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Which of the two palettes is in use. Set by `sync_theme`.
 static LIGHT: AtomicBool = AtomicBool::new(false);
+/// Index into `appscheme::SCHEMES` of the app colour scheme in use; `NONE` means the default dark / light look.
+static ACTIVE: AtomicUsize = AtomicUsize::new(NONE);
+const NONE: usize = usize::MAX;
+
+fn active() -> Option<&'static crate::appscheme::Palette> {
+    crate::appscheme::SCHEMES.get(ACTIVE.load(Ordering::Relaxed))
+}
+
+fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// A colour of the scheme in use, or the default look's dark / light value (as 0xRRGGBB) when there is none.
+fn role(dark: u32, light: u32, of: fn(&crate::appscheme::Palette) -> u32) -> Color32 {
+    match active() {
+        Some(p) => rgb(of(p)),
+        None => pick(dark, light),
+    }
+}
+
+/// Like `pick`, but for a colour that is not one of the scheme's own: the default look keeps `dark` / `light`, and a
+/// scheme gets `from` worked out from its colours (so one-off shades follow the scheme too).
+pub fn derived(dark: u32, light: u32, from: impl Fn(&crate::appscheme::Palette) -> Color32) -> Color32 {
+    match active() {
+        Some(p) => from(p),
+        None => pick(dark, light),
+    }
+}
+
+/// The accent blue at `alpha` (0 to 255), for translucent highlights.
+pub fn blue_a(alpha: u8) -> Color32 {
+    let b = BLUE();
+    Color32::from_rgba_unmultiplied(b.r(), b.g(), b.b(), alpha)
+}
+
+/// `a` blended `t` (0 to 1) towards `b`, both as 0xRRGGBB.
+pub fn mix(a: u32, b: u32, t: f32) -> Color32 {
+    rgb(a).lerp_to_gamma(rgb(b), t)
+}
 
 pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
@@ -24,72 +63,89 @@ pub fn wash(alpha: u8) -> Color32 {
 
 #[allow(non_snake_case)]
 pub fn BG_WINDOW() -> Color32 {
-    pick(0x171A2B, 0xE6E9F0)
+    role(0x171A2B, 0xE6E9F0, |p| p.bg_window)
 }
 #[allow(non_snake_case)]
 pub fn BG_CONTENT() -> Color32 {
-    pick(0x1E2236, 0xF4F5F9)
+    role(0x1E2236, 0xF4F5F9, |p| p.bg_content)
 }
 #[allow(non_snake_case)]
 pub fn CARD() -> Color32 {
-    pick(0x272B42, 0xFFFFFF)
+    role(0x272B42, 0xFFFFFF, |p| p.card)
 }
 #[allow(non_snake_case)]
 pub fn CARD_HOVER() -> Color32 {
-    pick(0x313650, 0xEBEDF3)
+    role(0x313650, 0xEBEDF3, |p| p.card_hover)
 }
 /// The fill of a hovered control.
 #[allow(non_snake_case)]
 pub fn HOVER() -> Color32 {
-    pick(0x3B4160, 0xDDE0E8)
+    role(0x3B4160, 0xDDE0E8, |p| p.hover)
 }
 #[allow(non_snake_case)]
 pub fn BORDER() -> Color32 {
-    pick(0x363B57, 0xD3D7E1)
+    role(0x363B57, 0xD3D7E1, |p| p.border)
 }
 #[allow(non_snake_case)]
 pub fn TEXT() -> Color32 {
-    pick(0xE2E3E8, 0x1B1E2E)
+    role(0xE2E3E8, 0x1B1E2E, |p| p.text)
 }
 #[allow(non_snake_case)]
 pub fn MUTED() -> Color32 {
-    pick(0x9AA0B8, 0x666B80)
+    role(0x9AA0B8, 0x666B80, |p| p.muted)
 }
 #[allow(non_snake_case)]
 pub fn BLUE() -> Color32 {
-    pick(0x2091F6, 0x1B7FE3)
+    role(0x2091F6, 0x1B7FE3, |p| p.blue)
 }
 #[allow(non_snake_case)]
 pub fn GREEN() -> Color32 {
-    pick(0x21B568, 0x16914F)
+    role(0x21B568, 0x16914F, |p| p.green)
 }
 #[allow(non_snake_case)]
 pub fn RED() -> Color32 {
-    pick(0xF24E50, 0xD63638)
+    role(0xF24E50, 0xD63638, |p| p.red)
 }
 #[allow(non_snake_case)]
 pub fn AMBER() -> Color32 {
-    pick(0xECA855, 0xB06A0F)
+    role(0xECA855, 0xB06A0F, |p| p.amber)
 }
 
-/// Follows the "App theme" setting ("dark", "light" or "system"): switches the palette and the egui style when it changes.
-pub fn sync_theme(ctx: &egui::Context, pref: &str) {
-    let want_light = match pref {
+/// Which scheme and which base look to use: `scheme` is the name of an app colour scheme (empty or unknown: none, so
+/// `pref_light` decides); a scheme brings its own light or dark.
+pub fn choose_look(scheme: &str, pref_light: bool) -> (usize, bool) {
+    match crate::appscheme::find(scheme) {
+        Some(i) => (i, crate::appscheme::SCHEMES[i].light),
+        None => (NONE, pref_light),
+    }
+}
+
+/// Follows the "App theme" ("dark", "light" or "system") and "App color scheme" settings: switches the palette and the
+/// egui style when either changes.
+pub fn sync_theme(ctx: &egui::Context, pref: &str, scheme: &str) {
+    let pref_light = match pref {
         "light" => true,
         "system" => ctx.system_theme() == Some(egui::Theme::Light),
         _ => false,
     };
-    if want_light != is_light() {
+    let (idx, want_light) = choose_look(scheme, pref_light);
+    if want_light != is_light() || idx != ACTIVE.load(Ordering::Relaxed) {
         LIGHT.store(want_light, Ordering::Relaxed);
+        ACTIVE.store(idx, Ordering::Relaxed);
         install_style(ctx);
     }
 }
 
-/// Runs `f` with the dark palette, whatever the app theme is. For parts of the window that stay dark (the tab strip).
+/// Runs `f` with a dark palette, whatever the app theme is. For parts of the window that stay dark (the tab strip):
+/// a dark scheme is kept, anything else gets the default dark look.
 pub fn with_dark<R>(f: impl FnOnce() -> R) -> R {
-    let was = LIGHT.swap(false, Ordering::Relaxed);
+    if active().is_some_and(|p| !p.light) {
+        return f();
+    }
+    let was = (LIGHT.swap(false, Ordering::Relaxed), ACTIVE.swap(NONE, Ordering::Relaxed));
     let r = f();
-    LIGHT.store(was, Ordering::Relaxed);
+    LIGHT.store(was.0, Ordering::Relaxed);
+    ACTIVE.store(was.1, Ordering::Relaxed);
     r
 }
 
@@ -864,5 +920,25 @@ mod session_glyph_tests {
         assert_eq!(icon(true, false, false), Some(Icon::Terminal));
         assert_eq!(icon(true, true, false), Some(Icon::Users));
         assert_eq!(icon(false, false, true), Some(Icon::Alert));
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::*;
+
+    #[test]
+    fn a_scheme_brings_its_own_light_or_dark() {
+        let nord = crate::appscheme::find("Nord").unwrap();
+        let latte = crate::appscheme::find("Catppuccin Latte").unwrap();
+        assert_eq!(choose_look("Nord", true), (nord, false), "a dark scheme wins over a light preference");
+        assert_eq!(choose_look("Catppuccin Latte", false), (latte, true));
+    }
+
+    #[test]
+    fn no_or_unknown_scheme_follows_the_preference() {
+        assert_eq!(choose_look("", true), (NONE, true));
+        assert_eq!(choose_look("", false), (NONE, false));
+        assert_eq!(choose_look("Removed Theme", true), (NONE, true));
     }
 }
