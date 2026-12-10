@@ -24,6 +24,8 @@ pub struct SettingsState {
     models_err: Option<String>,
     /// A switch to Ask or DWYOR waiting for the person to confirm.
     confirm_mode: Option<(Option<u64>, AiMode)>,
+    /// What is typed in the host search of "What the assistant may do".
+    host_search: String,
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
@@ -186,24 +188,44 @@ impl App {
                 }
             });
         });
-        let differ = rows.iter().filter(|(h, _)| crate::ai_guard::mode_for(&self.vault.settings, *h) != default).count();
-        egui::CollapsingHeader::new(RichText::new(hosts_header(rows.len(), differ)).size(12.5)).id_salt("ai-hosts").default_open(false).show(ui, |ui| {
-            for (host, label) in &rows {
-                let cur = crate::ai_guard::mode_for(&self.vault.settings, *host);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).size(12.5));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        egui::ComboBox::from_id_salt(("ai-mode", host.unwrap_or(0))).selected_text(label_of(cur)).show_ui(ui, |ui| {
-                            for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
-                                if ui.selectable_label(cur == m, label_of(m)).clicked() && cur != m {
-                                    change = Some((*host, m));
-                                }
+        ui.add_space(6.0);
+        ui.add(egui::TextEdit::singleline(&mut st.host_search).hint_text("Find a host to give it its own mode").desired_width(f32::INFINITY));
+        let settings = &self.vault.settings;
+        let (shown, more) = visible_rows(&rows, &|h| crate::ai_guard::has_own_mode(settings, h), &st.host_search, 12);
+        if shown.is_empty() {
+            let msg = if st.host_search.trim().is_empty() { "No host has its own mode yet, so all follow the setting above." } else { "No host matches." };
+            ui.label(RichText::new(msg).size(12.0).color(MUTED()));
+        } else if st.host_search.trim().is_empty() {
+            ui.label(RichText::new(format!("Hosts with their own mode ({})", shown.len())).size(12.0).color(MUTED()));
+        }
+        let mut reset: Option<Option<u64>> = None;
+        for i in shown {
+            let (host, label) = &rows[i];
+            let cur = crate::ai_guard::mode_for(&self.vault.settings, *host);
+            let own = crate::ai_guard::has_own_mode(&self.vault.settings, *host);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(12.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt(("ai-mode", host.unwrap_or(0))).selected_text(label_of(cur)).show_ui(ui, |ui| {
+                        for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
+                            if ui.selectable_label(cur == m, label_of(m)).clicked() && cur != m {
+                                change = Some((*host, m));
                             }
-                        });
+                        }
                     });
+                    if own && ui.add(egui::Button::new(RichText::new("Use default").size(11.5)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        reset = Some(*host);
+                    }
                 });
-            }
-        });
+            });
+        }
+        if more > 0 {
+            ui.label(RichText::new(format!("{more} more match. Type more to narrow it down.")).size(12.0).color(MUTED()));
+        }
+        if let Some(host) = reset {
+            crate::ai_guard::clear_mode(&mut self.vault.settings, host);
+            self.dirty = true;
+        }
         if let Some((host, m)) = change {
             if matches!(m, AiMode::Ask | AiMode::Dwyor) {
                 st.confirm_mode = Some((host, m));
@@ -816,13 +838,13 @@ fn mode_pill(ui: &mut egui::Ui, mode: AiMode, pickable: bool) -> Option<AiMode> 
     chosen
 }
 
-/// The title of the folded per-host list: how many hosts, and how many of them differ from the default.
-fn hosts_header(total: usize, differ: usize) -> String {
-    if differ == 0 {
-        format!("Per host ({total})")
-    } else {
-        format!("Per host ({total}, {differ} differ from the default)")
-    }
+/// Which rows of the per-host list to show. With an empty search: only the hosts that have a mode of their own.
+/// With a search: every host whose name contains it, at most `limit`. Also returns how many more matched.
+fn visible_rows(rows: &[(Option<u64>, String)], own: &dyn Fn(Option<u64>) -> bool, search: &str, limit: usize) -> (Vec<usize>, usize) {
+    let q = search.trim().to_lowercase();
+    let hits: Vec<usize> = (0..rows.len()).filter(|&i| if q.is_empty() { own(rows[i].0) } else { rows[i].1.to_lowercase().contains(&q) }).collect();
+    let more = hits.len().saturating_sub(limit);
+    (hits.into_iter().take(limit).collect(), more)
 }
 
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
@@ -1268,9 +1290,14 @@ mod tests {
     }
 
     #[test]
-    fn the_host_list_title_counts_what_differs() {
-        assert_eq!(hosts_header(8, 0), "Per host (8)");
-        assert_eq!(hosts_header(8, 2), "Per host (8, 2 differ from the default)");
+    fn the_host_list_shows_only_own_modes_until_you_search() {
+        let rows: Vec<(Option<u64>, String)> = vec![(None, "Local terminal".into()), (Some(1), "WEB-01".into()), (Some(2), "web-02".into()), (Some(3), "DB".into())];
+        let own = |h: Option<u64>| h == Some(3);
+        assert_eq!(visible_rows(&rows, &own, "", 10), (vec![3], 0));
+        assert_eq!(visible_rows(&rows, &own, "  ", 10), (vec![3], 0));
+        assert_eq!(visible_rows(&rows, &own, "web", 10), (vec![1, 2], 0));
+        assert_eq!(visible_rows(&rows, &own, "WEB", 1), (vec![1], 1));
+        assert_eq!(visible_rows(&rows, &own, "nope", 10), (vec![], 0));
     }
 
     #[test]
