@@ -209,6 +209,14 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_key_is_a_readable_minisign_key() {
+        // either the placeholder (no key yet) or a key that really parses; a half-pasted key must not slip through
+        if key_usable(KEY) {
+            assert!(minisign_verify::PublicKey::decode(KEY.trim()).is_ok());
+        }
+    }
+
+    #[test]
     fn only_a_real_key_is_usable() {
         assert!(!key_usable("PLACEHOLDER\n"));
         assert!(!key_usable("  "));
