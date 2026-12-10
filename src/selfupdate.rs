@@ -98,6 +98,64 @@ pub fn swap(current: &Path, new: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `tag` is a higher version than the running build. An older signed release must never be installed.
+pub fn should_install(tag: &str, current: &str) -> bool {
+    crate::update::is_newer(tag, current)
+}
+
+/// `s` as one word for `sh -c`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Saves `url` to `dest`. Gives up above `cap` bytes or when the connection stalls; nothing is left behind on an error.
+pub fn download(url: &str, dest: &Path, cap: u64) -> Result<(), String> {
+    let res = (|| {
+        let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(None).timeout_recv_body(Some(std::time::Duration::from_secs(30))).timeout_connect(Some(std::time::Duration::from_secs(15))).http_status_as_error(false).build());
+        let mut resp = agent.get(url).header("User-Agent", "sshtup-update").call().map_err(|_| "Could not reach GitHub. Check your connection.".to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("GitHub answered with status {}.", resp.status().as_u16()));
+        }
+        let mut out = std::fs::File::create(dest).map_err(|e| format!("Could not save the download: {e}"))?;
+        let n = std::io::copy(&mut resp.body_mut().as_reader().take(cap + 1), &mut out).map_err(|_| "The download was interrupted.".to_string())?;
+        if n > cap {
+            return Err("The download is larger than expected, so it was stopped.".into());
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    res
+}
+
+/// Whether this install can replace itself: a known file for this platform, and a place that may be written.
+pub fn can_install() -> bool {
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    if asset_for(std::env::consts::OS, std::env::consts::ARCH, appimage).is_none() {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        std::env::current_exe().ok().is_some_and(|e| bundle_of(&e).is_ok())
+    } else {
+        true
+    }
+}
+
+/// What is replaced, and the shell command that starts it again.
+pub fn target() -> Result<(std::path::PathBuf, String), String> {
+    if cfg!(target_os = "macos") {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let b = bundle_of(&exe)?;
+        let cmd = format!("sleep 1; open -n {}", sh_quote(&b.to_string_lossy()));
+        Ok((b, cmd))
+    } else {
+        let p = std::path::PathBuf::from(std::env::var_os("APPIMAGE").ok_or("This install cannot replace itself.")?);
+        let cmd = format!("sleep 1; {}", sh_quote(&p.to_string_lossy()));
+        Ok((p, cmd))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +310,51 @@ mod tests {
         dir_with(&d.path().join("SSHTUP.app.old"), "stale");
         swap(&cur, &new).unwrap();
         assert_eq!(std::fs::read_to_string(cur.join("marker")).unwrap(), "new");
+    }
+
+    /// Serves `body` once on a local port and returns the address.
+    fn serve(body: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut req = [0u8; 1024];
+                let _ = c.read(&mut req);
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = c.write_all(&body);
+            }
+        });
+        format!("http://{addr}/f")
+    }
+
+    #[test]
+    fn download_writes_the_whole_body() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("f");
+        download(&serve(b"hello".to_vec()), &dest, 1024).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn download_aborts_above_the_cap_and_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("f");
+        assert!(download(&serve(vec![7u8; 2048]), &dest, 1024).is_err());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn an_older_or_equal_release_is_not_installed() {
+        assert!(should_install("v0.7.0", "0.6.0"));
+        assert!(!should_install("v0.6.0", "0.6.0"));
+        assert!(!should_install("v0.5.0", "0.6.0"));
+        assert!(!should_install("nightly", "0.6.0"));
+    }
+
+    #[test]
+    fn shell_quoting_survives_quotes() {
+        assert_eq!(sh_quote("/Applications/SSHTUP.app"), "'/Applications/SSHTUP.app'");
+        assert_eq!(sh_quote("/a b/it's.app"), "'/a b/it'\\''s.app'");
     }
 }
