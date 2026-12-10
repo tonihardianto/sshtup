@@ -162,7 +162,7 @@ impl App {
 
         ui.add_space(14.0);
         section_title(ui, "WHAT THE ASSISTANT MAY DO");
-        note(ui, "Suggest: it only shows commands. Ask: it runs a command after you click Run. DWYOR (do what you ought to run): it runs harmless commands by itself; destructive ones still wait for your click. In every mode sudo is refused and commands run in a fresh shell. Kept on this computer only.");
+        note(ui, "Suggest only shows commands. Ask runs one after you click Run. DWYOR (do what you ought to run) runs harmless ones by itself and asks before destructive ones. sudo is always refused. Kept on this computer only. The mode of the host you are working on can also be changed in the assistant panel.");
         ui.add_space(4.0);
         let label_of = |m: AiMode| match m {
             AiMode::Off => "Off",
@@ -186,21 +186,24 @@ impl App {
                 }
             });
         });
-        for (host, label) in &rows {
-            let cur = crate::ai_guard::mode_for(&self.vault.settings, *host);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(12.5));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt(("ai-mode", host.unwrap_or(0))).selected_text(label_of(cur)).show_ui(ui, |ui| {
-                        for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
-                            if ui.selectable_label(cur == m, label_of(m)).clicked() && cur != m {
-                                change = Some((*host, m));
+        let differ = rows.iter().filter(|(h, _)| crate::ai_guard::mode_for(&self.vault.settings, *h) != default).count();
+        egui::CollapsingHeader::new(RichText::new(hosts_header(rows.len(), differ)).size(12.5)).id_salt("ai-hosts").default_open(false).show(ui, |ui| {
+            for (host, label) in &rows {
+                let cur = crate::ai_guard::mode_for(&self.vault.settings, *host);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label).size(12.5));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt(("ai-mode", host.unwrap_or(0))).selected_text(label_of(cur)).show_ui(ui, |ui| {
+                            for m in [AiMode::Off, AiMode::Suggest, AiMode::Ask, AiMode::Dwyor] {
+                                if ui.selectable_label(cur == m, label_of(m)).clicked() && cur != m {
+                                    change = Some((*host, m));
+                                }
                             }
-                        }
+                        });
                     });
                 });
-            });
-        }
+            }
+        });
         if let Some((host, m)) = change {
             if matches!(m, AiMode::Ask | AiMode::Dwyor) {
                 st.confirm_mode = Some((host, m));
@@ -813,6 +816,15 @@ fn mode_pill(ui: &mut egui::Ui, mode: AiMode, pickable: bool) -> Option<AiMode> 
     chosen
 }
 
+/// The title of the folded per-host list: how many hosts, and how many of them differ from the default.
+fn hosts_header(total: usize, differ: usize) -> String {
+    if differ == 0 {
+        format!("Per host ({total})")
+    } else {
+        format!("Per host ({total}, {differ} differ from the default)")
+    }
+}
+
 /// A reply: plain text, and each finished fenced block with Insert and Copy.
 fn render_reply(ui: &mut egui::Ui, text: &str, bracketed: bool, agent: bool, acts: &mut Vec<PanelAct>) {
     for seg in ai::segments(text) {
@@ -1253,6 +1265,12 @@ mod tests {
         // the panel keeps its width
         assert_eq!(c.width, Some(300.0));
         assert!(c.shown, "New chat must not hide the panel");
+    }
+
+    #[test]
+    fn the_host_list_title_counts_what_differs() {
+        assert_eq!(hosts_header(8, 0), "Per host (8)");
+        assert_eq!(hosts_header(8, 2), "Per host (8, 2 differ from the default)");
     }
 
     #[test]
