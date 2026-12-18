@@ -5,6 +5,10 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+## 0.9.2
+
+- The update card in the sidebar sits right above Settings, with a divider line between them, and it shows on the SSHTUP Legacy Dark scheme.
+
 ## 0.9.1
 
 - **Saved-password menu, like Termius:** at a sudo-style password prompt, the saved password is offered in a menu under the cursor that lists the host and its identities. It uses the same list as autocomplete: arrow keys to move, Enter to pick, Esc to close.
