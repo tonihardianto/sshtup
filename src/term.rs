@@ -29,6 +29,15 @@ pub struct SessionSpec {
     pub log_key: Option<crate::vaultcrypt::LogKey>,
     /// Why this connection must not be started (for example an address that looks like an option).
     pub refused: Option<String>,
+    /// Saved passwords a sudo-style prompt can be answered with: the host's own, then each identity's.
+    pub creds: Vec<Cred>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Cred {
+    pub label: String,
+    pub password: String,
+    pub identity: bool,
 }
 
 impl SessionSpec {
@@ -195,6 +204,7 @@ impl PtySession {
             let shared = shared.clone();
             let writer = writer.clone();
             let password = spec.password.clone();
+            let has_creds = !spec.creds.is_empty() || spec.password.is_some();
             let passphrase = spec.passphrase.clone();
             let log_path = log_path.clone();
             let log_key = spec.log_key.clone();
@@ -278,7 +288,7 @@ impl PtySession {
                             match kind {
                                 Some(is_pp) => {
                                     let saved = if is_pp { passphrase.clone() } else { password.clone() };
-                                    let saved_offer = !is_pp && password.is_some();
+                                    let saved_offer = !is_pp && has_creds;
                                     let done = if is_pp { &mut auto_pp } else { &mut auto_pw };
                                     let pending = shared.prompt.lock().map(|p| p.is_some()).unwrap_or(false);
                                     if !denied && login_guess.map(|g| g.elapsed() > Duration::from_secs(1)).unwrap_or(false) {
@@ -445,10 +455,23 @@ impl PtySession {
         self.write(format!("{}\r", text).as_bytes());
     }
 
-    /// Answers a sudo-style prompt with the saved password; true when there was one to send.
-    pub fn send_offer(&self) -> bool {
+    /// What the sudo-style offer lists: (label, is an identity).
+    pub fn offer_list(&self) -> Vec<(String, bool)> {
+        if self.spec.creds.is_empty() {
+            return self.spec.password.iter().map(|_| ("Saved password".to_string(), false)).collect();
+        }
+        self.spec.creds.iter().map(|c| (c.label.clone(), c.identity)).collect()
+    }
+
+    /// Answers a sudo-style prompt with the `i`th saved password; true when there was one to send.
+    pub fn send_offer(&self, i: usize) -> bool {
         self.shared.offer.store(false, Ordering::Relaxed);
-        match &self.spec.password {
+        let pw = match self.spec.creds.get(i) {
+            Some(c) => Some(&c.password),
+            None if self.spec.creds.is_empty() && i == 0 => self.spec.password.as_ref(),
+            None => None,
+        };
+        match pw {
             Some(pw) => {
                 self.write(format!("{}\r", pw).as_bytes());
                 true
@@ -521,6 +544,8 @@ pub struct TermViewState {
     pub selection: Option<((u16, u16), (u16, u16))>,
     pub dragging: bool,
     pub ac: crate::autocomplete::AcState,
+    /// The saved-password list of a sudo-style prompt: the autocomplete popup, filled with labels only.
+    pub pw: crate::autocomplete::AcState,
     /// The search bar (None = closed).
     pub search: Option<SearchState>,
 }
@@ -864,8 +889,11 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         }
     }
     if resp.clicked_by(egui::PointerButton::Primary) {
+        let pw_hit = resp.interact_pointer_pos().and_then(|p| st.pw.rects.iter().position(|r| r.contains(p)));
         let hit = resp.interact_pointer_pos().and_then(|p| st.ac.rects.iter().position(|r| r.contains(p)));
-        if let Some(i) = hit {
+        if let Some(i) = pw_hit {
+            sess.send_offer(i);
+        } else if let Some(i) = hit {
             if let Some(rest) = st.ac.accept(i) {
                 sess.write(rest.as_bytes());
             }
@@ -887,6 +915,16 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         }
     }
 
+    // the saved-password list follows the prompt: filled while one waits, closed again once it is answered
+    if sess.shared.offer.load(Ordering::Relaxed) {
+        if !st.pw.dismissed && st.pw.shown.is_empty() {
+            st.pw.shown = sess.offer_list().into_iter().map(|(text, identity)| crate::autocomplete::Sugg { text, kind: if identity { "identity" } else { "host" } }).collect();
+            st.pw.sel = 0;
+        }
+    } else {
+        st.pw.reset();
+    }
+
     // ----- keyboard
     if focused {
         let events = ui.input(|i| i.events.clone());
@@ -895,6 +933,33 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         let bracketed = sess.parser.lock().map(|p| p.screen().bracketed_paste()).unwrap_or(false);
         let mut typed = false;
         for ev in events {
+            if !st.pw.shown.is_empty() {
+                match &ev {
+                    Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                        let n = st.pw.shown.len();
+                        let mut took = true;
+                        match key {
+                            Key::Enter | Key::Tab => {
+                                let i = st.pw.sel;
+                                sess.send_offer(i);
+                            }
+                            Key::ArrowDown => st.pw.sel = (st.pw.sel + 1) % n,
+                            Key::ArrowUp => st.pw.sel = (st.pw.sel + n - 1) % n,
+                            Key::Escape => st.pw.dismissed = true,
+                            _ => took = false,
+                        }
+                        if took {
+                            continue;
+                        }
+                    }
+                    // typing a password by hand: Enter must not add a saved one on top of it
+                    Event::Text(_) | Event::Paste(_) => {
+                        st.pw.dismissed = true;
+                        st.pw.shown.clear();
+                    }
+                    _ => {}
+                }
+            }
             // the suggestion list takes Tab / Right (accept), Up / Down (choose) and Esc (close)
             if ac_on && !st.ac.shown.is_empty() && !st.ac.lost && !st.ac.dismissed {
                 if let Event::Key { key, pressed: true, modifiers, .. } = &ev {
@@ -1192,9 +1257,13 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         painter.galley(rr.min + Vec2::new(8.0, 4.0), g, Color32::WHITE);
     }
     let ac_anchor = screen.cursor_position();
+    let screen_back = screen.scrollback();
     drop(parser);
     if ac_on {
         crate::autocomplete::draw(&painter, &mut st.ac, &font, cs, origin, ac_anchor, rect, fg_default);
+    }
+    if screen_back == 0 {
+        crate::autocomplete::draw(&painter, &mut st.pw, &font, cs, origin, ac_anchor, rect, fg_default);
     }
 
     // context menu: copy / paste / clear
@@ -1438,11 +1507,13 @@ mod auth_tests {
         let script = "printf \"me@host's password: \"; read -r a; sleep 3.4; echo Welcome; sleep 1.4; printf '[sudo] password for me: '; read -r c; echo got:$c; sleep 1";
         let mut sp = spec(script);
         sp.password = Some("saved".into());
+        sp.creds = vec![Cred { label: "host".into(), password: "saved".into(), identity: false }, Cred { label: "root".into(), password: "rootpw".into(), identity: true }];
         let s = PtySession::spawn(sp, egui::Context::default(), 24, 80).unwrap();
         std::thread::sleep(Duration::from_millis(6500));
         assert!(s.shared.offer.load(Ordering::Relaxed), "offered");
+        assert_eq!(s.offer_list().len(), 2);
         assert!(!s.parser.lock().unwrap().screen().contents().contains("got:"), "nothing was sent unasked");
-        assert!(s.send_offer());
+        assert!(s.send_offer(0));
         std::thread::sleep(Duration::from_millis(600));
         assert!(s.parser.lock().unwrap().screen().contents().contains("got:saved"));
         assert!(!s.shared.offer.load(Ordering::Relaxed));

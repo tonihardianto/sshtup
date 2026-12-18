@@ -453,6 +453,12 @@ impl App {
                 spec.password = p.password;
                 spec.passphrase = p.passphrase;
                 spec.is_ssh = true;
+                if !h.password.is_empty() {
+                    spec.creds.push(crate::term::Cred { label: h.display_label(), password: h.password.clone(), identity: false });
+                }
+                for i in self.vault.identities.iter().filter(|i| !i.password.is_empty()) {
+                    spec.creds.push(crate::term::Cred { label: if i.label.is_empty() { i.username.clone() } else { i.label.clone() }, password: i.password.clone(), identity: true });
+                }
                 spec.startup = self.vault.snippets.iter().find(|x| Some(x.id) == h.startup_snippet).map(|x| x.script.clone());
             }
         }
@@ -1203,16 +1209,6 @@ ui.horizontal(|ui| {
                     } else {
                         tab.bell_flash = None;
                     }
-                }
-            }
-            if !covered && tab.sess.shared.offer.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut send = false;
-                egui::Area::new(egui::Id::new(("pw_offer", tab_id))).fixed_pos(area.left_bottom() + Vec2::new(16.0, -48.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                    send = ui.button("Use saved password").clicked();
-                });
-                if send {
-                    tab.sess.send_offer();
-                    tab.focus_next = true;
                 }
             }
             if let Some(ap) = ap {
