@@ -1047,7 +1047,7 @@ ui.horizontal(|ui| {
             _ => return,
         };
         ui.add_space(8.0);
-        Frame::new().fill(CARD()).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
+        Frame::new().fill(CARD()).stroke(egui::Stroke::new(1.0, BORDER())).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
             ui.horizontal(|ui| {
