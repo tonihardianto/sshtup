@@ -1055,7 +1055,7 @@ ui.horizontal(|ui| {
         ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        let used = Frame::new().fill(CARD()).corner_radius(8.0).inner_margin(Margin::same(10)).show(&mut child, |ui| {
+        let used = Frame::new().fill(CARD_HOVER()).corner_radius(8.0).inner_margin(Margin::same(10)).show(&mut child, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -1068,7 +1068,7 @@ ui.horizontal(|ui| {
                 });
                 if let Some(b) = btn {
                     ui.add_space(6.0);
-                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(RichText::new(b).size(12.5))).clicked() {
+                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(RichText::new(b).size(12.5).color(TEXT())).fill(HOVER()).stroke(egui::Stroke::NONE)).clicked() {
                         match self.updates.state() {
                             State::Available { can_install: true, .. } => self.updates.install(ui.ctx()),
                             State::Available { url, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
