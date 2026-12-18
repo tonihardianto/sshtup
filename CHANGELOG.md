@@ -5,6 +5,10 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+## 0.9.1
+
+- **Saved-password menu, like Termius:** at a sudo-style password prompt, the saved password is offered in a menu under the cursor that lists the host and its identities. It uses the same list as autocomplete: arrow keys to move, Enter to pick, Esc to close.
+
 ## 0.9.0
 
 - **Saved password at sudo-style prompts:** when a terminal asks for a password and the host has one saved, a menu under the cursor offers it.

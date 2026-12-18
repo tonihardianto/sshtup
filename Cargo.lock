@@ -4215,7 +4215,7 @@ dependencies = [
 
 [[package]]
 name = "sshtup"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "argon2",
  "base64",
