@@ -1049,7 +1049,10 @@ ui.horizontal(|ui| {
         // The sidebar fills from the bottom, which would stretch the card: give it last frame's height instead.
         let hid = egui::Id::new("update_panel_height");
         let h = ui.ctx().data(|d| d.get_temp::<f32>(hid)).unwrap_or(110.0);
-        ui.add_space(8.0);
+        // divider between Settings and the card
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let used = Frame::new().fill(CARD()).corner_radius(8.0).inner_margin(Margin::same(10)).show(&mut child, |ui| {
@@ -1079,8 +1082,6 @@ ui.horizontal(|ui| {
             ui.ctx().data_mut(|d| d.insert_temp(hid, used));
             ui.ctx().request_repaint();
         }
-        ui.add_space(8.0);
-        ui.separator();
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, s: Screen) {
