@@ -5,6 +5,8 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+- **Update panel** in the sidebar: when a newer version exists it shows the version and a button (**Download and install**, **Download**, or **Restart now**), using the same updater as Settings > About. SSHTUP now checks for a new version once when it starts, with a plain request to GitHub and nothing else sent.
+
 ## 0.8.0
 
 - **SFTP opens in two panes.** This computer is on the left from the start and the hosts to pick from are on the right; click a host (a blue **Connect** shows on hover) to browse it there. The Actions menu has icons.

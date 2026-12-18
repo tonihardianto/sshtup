@@ -1,5 +1,5 @@
 //! "Check for updates": asks GitHub for the latest release and compares its version with this build's.
-//! Only runs when the user presses the button; nothing is sent besides a plain GET.
+//! Runs once when the app starts and when the user presses the button; nothing is sent besides a plain GET.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
