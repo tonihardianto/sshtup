@@ -450,6 +450,12 @@ impl App {
                 spec.password = p.password;
                 spec.passphrase = p.passphrase;
                 spec.is_ssh = true;
+                if !h.password.is_empty() {
+                    spec.creds.push(crate::term::Cred { label: h.display_label(), password: h.password.clone(), identity: false });
+                }
+                for i in self.vault.identities.iter().filter(|i| !i.password.is_empty()) {
+                    spec.creds.push(crate::term::Cred { label: if i.label.is_empty() { i.username.clone() } else { i.label.clone() }, password: i.password.clone(), identity: true });
+                }
                 spec.startup = self.vault.snippets.iter().find(|x| Some(x.id) == h.startup_snippet).map(|x| x.script.clone());
             }
         }

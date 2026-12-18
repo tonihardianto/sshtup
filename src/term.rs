@@ -29,6 +29,15 @@ pub struct SessionSpec {
     pub log_key: Option<crate::vaultcrypt::LogKey>,
     /// Why this connection must not be started (for example an address that looks like an option).
     pub refused: Option<String>,
+    /// Saved passwords a sudo-style prompt can be answered with: the host's own, then each identity's.
+    pub creds: Vec<Cred>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Cred {
+    pub label: String,
+    pub password: String,
+    pub identity: bool,
 }
 
 impl SessionSpec {
@@ -195,6 +204,7 @@ impl PtySession {
             let shared = shared.clone();
             let writer = writer.clone();
             let password = spec.password.clone();
+            let has_creds = !spec.creds.is_empty() || spec.password.is_some();
             let passphrase = spec.passphrase.clone();
             let log_path = log_path.clone();
             let log_key = spec.log_key.clone();
@@ -278,7 +288,7 @@ impl PtySession {
                             match kind {
                                 Some(is_pp) => {
                                     let saved = if is_pp { passphrase.clone() } else { password.clone() };
-                                    let saved_offer = !is_pp && password.is_some();
+                                    let saved_offer = !is_pp && has_creds;
                                     let done = if is_pp { &mut auto_pp } else { &mut auto_pw };
                                     let pending = shared.prompt.lock().map(|p| p.is_some()).unwrap_or(false);
                                     if !denied && login_guess.map(|g| g.elapsed() > Duration::from_secs(1)).unwrap_or(false) {
@@ -445,10 +455,23 @@ impl PtySession {
         self.write(format!("{}\r", text).as_bytes());
     }
 
-    /// Answers a sudo-style prompt with the saved password; true when there was one to send.
-    pub fn send_offer(&self) -> bool {
+    /// What the sudo-style offer lists: (label, is an identity).
+    pub fn offer_list(&self) -> Vec<(String, bool)> {
+        if self.spec.creds.is_empty() {
+            return self.spec.password.iter().map(|_| ("Saved password".to_string(), false)).collect();
+        }
+        self.spec.creds.iter().map(|c| (c.label.clone(), c.identity)).collect()
+    }
+
+    /// Answers a sudo-style prompt with the `i`th saved password; true when there was one to send.
+    pub fn send_offer(&self, i: usize) -> bool {
         self.shared.offer.store(false, Ordering::Relaxed);
-        match &self.spec.password {
+        let pw = match self.spec.creds.get(i) {
+            Some(c) => Some(&c.password),
+            None if self.spec.creds.is_empty() && i == 0 => self.spec.password.as_ref(),
+            None => None,
+        };
+        match pw {
             Some(pw) => {
                 self.write(format!("{}\r", pw).as_bytes());
                 true
@@ -1182,22 +1205,37 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
             }
         }
     }
-    // a sudo-style prompt with a saved password: the offer sits inline, right after the prompt
+    // a sudo-style prompt with saved passwords: a small menu under the cursor, as Termius does
     if sess.shared.offer.load(Ordering::Relaxed) && screen.scrollback() == 0 {
         let (cr, cc) = screen.cursor_position();
-        if cr < rows && cc < cols {
+        let list = sess.offer_list();
+        if cr < rows && cc < cols && !list.is_empty() {
             let p = origin_of(cr, cc);
-            let g = painter.layout_no_wrap("Use saved password".into(), FontId::proportional(12.0), Color32::WHITE);
-            let size = g.size() + Vec2::new(16.0, 4.0);
-            let r = Rect::from_min_size(Pos2::new(p.x + cs.x, p.y + (cs.y - size.y) / 2.0), size);
-            let hit = ui.interact(r, id.with("pw_offer"), Sense::click());
-            painter.rect_filled(r, 5.0, if hit.hovered() { Color32::from_white_alpha(60) } else { Color32::from_white_alpha(32) });
-            painter.galley(r.min + Vec2::new(8.0, 2.0), g, Color32::WHITE);
-            if hit.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let row_h = 34.0;
+            let w = list.iter().map(|(l, _)| painter.layout_no_wrap(l.clone(), FontId::proportional(14.0), Color32::WHITE).size().x).fold(150.0, f32::max) + 64.0;
+            let h = row_h * list.len() as f32 + 12.0;
+            let below = p.y + cs.y + 6.0;
+            let top = if below + h > rect.bottom() { (p.y - h - 6.0).max(rect.top()) } else { below };
+            let m = Rect::from_min_size(Pos2::new((p.x + cs.x).min(rect.right() - w), top), Vec2::new(w, h));
+            painter.rect_filled(m, 10.0, Color32::from_rgb(34, 37, 41));
+            painter.rect_stroke(m, 10.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+            let mut pick = None;
+            for (i, (label, identity)) in list.iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(m.left() + 6.0, m.top() + 6.0 + row_h * i as f32), Vec2::new(w - 12.0, row_h));
+                let hit = ui.interact(r, id.with(("pw_offer", i)), Sense::click());
+                if hit.hovered() {
+                    painter.rect_filled(r, 6.0, Color32::from_white_alpha(22));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let icon = if *identity { crate::icons::Icon::User } else { crate::icons::Icon::Host };
+                crate::icons::paint(&painter, Pos2::new(r.left() + 20.0, r.center().y), 16.0, icon, Color32::from_gray(225));
+                painter.text(Pos2::new(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), Color32::from_gray(235));
+                if hit.clicked() {
+                    pick = Some(i);
+                }
             }
-            if hit.clicked() {
-                sess.send_offer();
+            if let Some(i) = pick {
+                sess.send_offer(i);
             }
         }
     }
@@ -1457,11 +1495,13 @@ mod auth_tests {
         let script = "printf \"me@host's password: \"; read -r a; sleep 3.4; echo Welcome; sleep 1.4; printf '[sudo] password for me: '; read -r c; echo got:$c; sleep 1";
         let mut sp = spec(script);
         sp.password = Some("saved".into());
+        sp.creds = vec![Cred { label: "host".into(), password: "saved".into(), identity: false }, Cred { label: "root".into(), password: "rootpw".into(), identity: true }];
         let s = PtySession::spawn(sp, egui::Context::default(), 24, 80).unwrap();
         std::thread::sleep(Duration::from_millis(6500));
         assert!(s.shared.offer.load(Ordering::Relaxed), "offered");
+        assert_eq!(s.offer_list().len(), 2);
         assert!(!s.parser.lock().unwrap().screen().contents().contains("got:"), "nothing was sent unasked");
-        assert!(s.send_offer());
+        assert!(s.send_offer(0));
         std::thread::sleep(Duration::from_millis(600));
         assert!(s.parser.lock().unwrap().screen().contents().contains("got:saved"));
         assert!(!s.shared.offer.load(Ordering::Relaxed));
