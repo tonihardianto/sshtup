@@ -1026,12 +1026,12 @@ ui.horizontal(|ui| {
                     }
                     self.nav_item(ui, s);
                 }
-                self.update_panel(ui);
                 if !std::mem::replace(&mut self.update_asked, true) && (!self.demo || std::env::var("SSHTUP_DEMO_UPDATE").is_ok()) {
                     self.updates.start(ui.ctx());
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav_item(ui, Screen::Settings);
+                    self.update_panel(ui);
                 });
             });
     }
@@ -1046,8 +1046,16 @@ ui.horizontal(|ui| {
             State::ReadyToRestart => ("Update installed".to_string(), "Restart to use it".to_string(), Some("Restart now")),
             _ => return,
         };
-        ui.add_space(8.0);
-        Frame::new().fill(CARD()).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
+        // The sidebar fills from the bottom, which would stretch the card: give it last frame's height instead.
+        let hid = egui::Id::new("update_panel_height");
+        let h = ui.ctx().data(|d| d.get_temp::<f32>(hid)).unwrap_or(110.0);
+        // divider between Settings and the card
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        let used = Frame::new().fill(CARD_HOVER()).corner_radius(8.0).inner_margin(Margin::same(10)).show(&mut child, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -1060,7 +1068,7 @@ ui.horizontal(|ui| {
                 });
                 if let Some(b) = btn {
                     ui.add_space(6.0);
-                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(RichText::new(b).size(12.5))).clicked() {
+                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(RichText::new(b).size(12.5).color(TEXT())).fill(HOVER()).stroke(egui::Stroke::NONE)).clicked() {
                         match self.updates.state() {
                             State::Available { can_install: true, .. } => self.updates.install(ui.ctx()),
                             State::Available { url, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
@@ -1069,7 +1077,11 @@ ui.horizontal(|ui| {
                     }
                 }
             });
-        });
+        }).response.rect.height();
+        if (used - h).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(hid, used));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, s: Screen) {
