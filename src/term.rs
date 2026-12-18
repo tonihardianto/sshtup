@@ -544,6 +544,8 @@ pub struct TermViewState {
     pub selection: Option<((u16, u16), (u16, u16))>,
     pub dragging: bool,
     pub ac: crate::autocomplete::AcState,
+    /// The saved-password list of a sudo-style prompt: the autocomplete popup, filled with labels only.
+    pub pw: crate::autocomplete::AcState,
     /// The search bar (None = closed).
     pub search: Option<SearchState>,
 }
@@ -887,8 +889,11 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         }
     }
     if resp.clicked_by(egui::PointerButton::Primary) {
+        let pw_hit = resp.interact_pointer_pos().and_then(|p| st.pw.rects.iter().position(|r| r.contains(p)));
         let hit = resp.interact_pointer_pos().and_then(|p| st.ac.rects.iter().position(|r| r.contains(p)));
-        if let Some(i) = hit {
+        if let Some(i) = pw_hit {
+            sess.send_offer(i);
+        } else if let Some(i) = hit {
             if let Some(rest) = st.ac.accept(i) {
                 sess.write(rest.as_bytes());
             }
@@ -910,6 +915,16 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         }
     }
 
+    // the saved-password list follows the prompt: filled while one waits, closed again once it is answered
+    if sess.shared.offer.load(Ordering::Relaxed) {
+        if !st.pw.dismissed && st.pw.shown.is_empty() {
+            st.pw.shown = sess.offer_list().into_iter().map(|(text, identity)| crate::autocomplete::Sugg { text, kind: if identity { "identity" } else { "host" } }).collect();
+            st.pw.sel = 0;
+        }
+    } else {
+        st.pw.reset();
+    }
+
     // ----- keyboard
     if focused {
         let events = ui.input(|i| i.events.clone());
@@ -918,6 +933,33 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         let bracketed = sess.parser.lock().map(|p| p.screen().bracketed_paste()).unwrap_or(false);
         let mut typed = false;
         for ev in events {
+            if !st.pw.shown.is_empty() {
+                match &ev {
+                    Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                        let n = st.pw.shown.len();
+                        let mut took = true;
+                        match key {
+                            Key::Enter | Key::Tab => {
+                                let i = st.pw.sel;
+                                sess.send_offer(i);
+                            }
+                            Key::ArrowDown => st.pw.sel = (st.pw.sel + 1) % n,
+                            Key::ArrowUp => st.pw.sel = (st.pw.sel + n - 1) % n,
+                            Key::Escape => st.pw.dismissed = true,
+                            _ => took = false,
+                        }
+                        if took {
+                            continue;
+                        }
+                    }
+                    // typing a password by hand: Enter must not add a saved one on top of it
+                    Event::Text(_) | Event::Paste(_) => {
+                        st.pw.dismissed = true;
+                        st.pw.shown.clear();
+                    }
+                    _ => {}
+                }
+            }
             // the suggestion list takes Tab / Right (accept), Up / Down (choose) and Esc (close)
             if ac_on && !st.ac.shown.is_empty() && !st.ac.lost && !st.ac.dismissed {
                 if let Event::Key { key, pressed: true, modifiers, .. } = &ev {
@@ -1205,40 +1247,6 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
             }
         }
     }
-    // a sudo-style prompt with saved passwords: a small menu under the cursor, as Termius does
-    if sess.shared.offer.load(Ordering::Relaxed) && screen.scrollback() == 0 {
-        let (cr, cc) = screen.cursor_position();
-        let list = sess.offer_list();
-        if cr < rows && cc < cols && !list.is_empty() {
-            let p = origin_of(cr, cc);
-            let row_h = 34.0;
-            let w = list.iter().map(|(l, _)| painter.layout_no_wrap(l.clone(), FontId::proportional(14.0), Color32::WHITE).size().x).fold(150.0, f32::max) + 64.0;
-            let h = row_h * list.len() as f32 + 12.0;
-            let below = p.y + cs.y + 6.0;
-            let top = if below + h > rect.bottom() { (p.y - h - 6.0).max(rect.top()) } else { below };
-            let m = Rect::from_min_size(Pos2::new((p.x + cs.x).min(rect.right() - w), top), Vec2::new(w, h));
-            painter.rect_filled(m, 10.0, Color32::from_rgb(34, 37, 41));
-            painter.rect_stroke(m, 10.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
-            let mut pick = None;
-            for (i, (label, identity)) in list.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(m.left() + 6.0, m.top() + 6.0 + row_h * i as f32), Vec2::new(w - 12.0, row_h));
-                let hit = ui.interact(r, id.with(("pw_offer", i)), Sense::click());
-                if hit.hovered() {
-                    painter.rect_filled(r, 6.0, Color32::from_white_alpha(22));
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let icon = if *identity { crate::icons::Icon::User } else { crate::icons::Icon::Host };
-                crate::icons::paint(&painter, Pos2::new(r.left() + 20.0, r.center().y), 16.0, icon, Color32::from_gray(225));
-                painter.text(Pos2::new(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), Color32::from_gray(235));
-                if hit.clicked() {
-                    pick = Some(i);
-                }
-            }
-            if let Some(i) = pick {
-                sess.send_offer(i);
-            }
-        }
-    }
     // scrollback indicator
     if screen.scrollback() > 0 {
         let txt = format!("↑ {} lines back", screen.scrollback());
@@ -1249,9 +1257,13 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
         painter.galley(rr.min + Vec2::new(8.0, 4.0), g, Color32::WHITE);
     }
     let ac_anchor = screen.cursor_position();
+    let screen_back = screen.scrollback();
     drop(parser);
     if ac_on {
         crate::autocomplete::draw(&painter, &mut st.ac, &font, cs, origin, ac_anchor, rect, fg_default);
+    }
+    if screen_back == 0 {
+        crate::autocomplete::draw(&painter, &mut st.pw, &font, cs, origin, ac_anchor, rect, fg_default);
     }
 
     // context menu: copy / paste / clear
