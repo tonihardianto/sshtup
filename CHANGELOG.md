@@ -5,6 +5,9 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+## 0.9.0
+
+- **Saved password at sudo-style prompts:** when a terminal asks for a password and the host has one saved, a menu under the cursor offers it.
 - **Update panel** in the sidebar: when a newer version exists it shows the version and a button (**Download and install**, **Download**, or **Restart now**), using the same updater as Settings > About. SSHTUP now checks for a new version once when it starts, with a plain request to GitHub and nothing else sent.
 
 ## 0.8.0
