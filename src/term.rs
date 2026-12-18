@@ -1182,6 +1182,25 @@ pub fn terminal_ui(ui: &mut egui::Ui, id: egui::Id, sess: &mut PtySession, st: &
             }
         }
     }
+    // a sudo-style prompt with a saved password: the offer sits inline, right after the prompt
+    if sess.shared.offer.load(Ordering::Relaxed) && screen.scrollback() == 0 {
+        let (cr, cc) = screen.cursor_position();
+        if cr < rows && cc < cols {
+            let p = origin_of(cr, cc);
+            let g = painter.layout_no_wrap("Use saved password".into(), FontId::proportional(12.0), Color32::WHITE);
+            let size = g.size() + Vec2::new(16.0, 4.0);
+            let r = Rect::from_min_size(Pos2::new(p.x + cs.x, p.y + (cs.y - size.y) / 2.0), size);
+            let hit = ui.interact(r, id.with("pw_offer"), Sense::click());
+            painter.rect_filled(r, 5.0, if hit.hovered() { Color32::from_white_alpha(60) } else { Color32::from_white_alpha(32) });
+            painter.galley(r.min + Vec2::new(8.0, 2.0), g, Color32::WHITE);
+            if hit.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if hit.clicked() {
+                sess.send_offer();
+            }
+        }
+    }
     // scrollback indicator
     if screen.scrollback() > 0 {
         let txt = format!("↑ {} lines back", screen.scrollback());

@@ -1162,16 +1162,6 @@ ui.horizontal(|ui| {
                     }
                 }
             }
-            if !covered && tab.sess.shared.offer.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut send = false;
-                egui::Area::new(egui::Id::new(("pw_offer", tab_id))).fixed_pos(area.left_bottom() + Vec2::new(16.0, -48.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-                    send = ui.button("Use saved password").clicked();
-                });
-                if send {
-                    tab.sess.send_offer();
-                    tab.focus_next = true;
-                }
-            }
             if let Some(ap) = ap {
                 // the host wants a password that is not saved (or was refused): ask in a window
                 let host = tab.sess.spec.host_id;
