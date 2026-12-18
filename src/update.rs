@@ -1,5 +1,5 @@
 //! "Check for updates": asks GitHub for the latest release and compares its version with this build's.
-//! Only runs when the user presses the button; nothing is sent besides a plain GET.
+//! Runs once when the app starts and when the user presses the button; nothing is sent besides a plain GET.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,7 +89,9 @@ impl Checker {
         let state = self.state.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = fetch_latest().map(|(tag, url)| {
+            // demo: SSHTUP_DEMO_UPDATE=9.9.9 pretends that release exists
+            let latest = match std::env::var("SSHTUP_DEMO_UPDATE") { Ok(v) => Ok((format!("v{v}"), "https://github.com/tonihardianto/sshtup/releases".to_string())), Err(_) => fetch_latest() };
+            let result = latest.map(|(tag, url)| {
                 if is_newer(&tag, env!("CARGO_PKG_VERSION")) {
                     State::Available { version: tag.trim_start_matches('v').to_string(), url, can_install: crate::selfupdate::can_install() }
                 } else {

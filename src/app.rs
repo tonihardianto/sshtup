@@ -160,6 +160,8 @@ pub struct App {
     pub forwards_live: HashMap<u64, PtySession>,
     pub toast: Option<(String, Instant, Color32)>,
     pub updates: crate::update::Checker,
+    /// The update check runs once per launch so the sidebar panel can show up.
+    update_asked: bool,
     pub tz: i64,
     pub shot: Option<ShotState>,
     pub log_view: Option<(PathBuf, String)>,
@@ -325,6 +327,7 @@ impl App {
             toast: None,
             cur_vault: None,
             updates: Default::default(),
+            update_asked: false,
             tz: local_tz_offset(),
             shot: shot.map(|path| ShotState { path, frames: 0, requested: false, image: Arc::new(Mutex::new(None)) }),
             log_view: None,
@@ -1017,10 +1020,50 @@ ui.horizontal(|ui| {
                     }
                     self.nav_item(ui, s);
                 }
+                self.update_panel(ui);
+                if !std::mem::replace(&mut self.update_asked, true) && (!self.demo || std::env::var("SSHTUP_DEMO_UPDATE").is_ok()) {
+                    self.updates.start(ui.ctx());
+                }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav_item(ui, Screen::Settings);
                 });
             });
+    }
+
+    /// Shown only while an update exists (or is being installed); same state and calls as Settings > Updates.
+    fn update_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::update::{State, Step};
+        let (title, sub, btn) = match self.updates.state() {
+            State::Available { version, can_install: true, .. } => (format!("Version {version}"), "Update available".to_string(), Some("Download and install")),
+            State::Available { version, can_install: false, .. } => (format!("Version {version}"), "Update available".to_string(), Some("Download")),
+            State::Installing(step) => ("Updating…".to_string(), match step { Step::Downloading => "Downloading", Step::Verifying => "Checking the signature", Step::Installing => "Installing" }.to_string(), None),
+            State::ReadyToRestart => ("Update installed".to_string(), "Restart to use it".to_string(), Some("Restart now")),
+            _ => return,
+        };
+        ui.add_space(8.0);
+        Frame::new().fill(CARD()).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                    crate::icons::paint(ui.painter(), r.center(), 16.0, crate::icons::Icon::Download, GREEN());
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).size(13.0).color(TEXT()));
+                        ui.label(RichText::new(sub).size(11.5).color(MUTED()));
+                    });
+                });
+                if let Some(b) = btn {
+                    ui.add_space(6.0);
+                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(RichText::new(b).size(12.5))).clicked() {
+                        match self.updates.state() {
+                            State::Available { can_install: true, .. } => self.updates.install(ui.ctx()),
+                            State::Available { url, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                            _ => self.updates.restart(ui.ctx()),
+                        }
+                    }
+                }
+            });
+        });
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, s: Screen) {
