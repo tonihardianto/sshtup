@@ -1020,12 +1020,12 @@ ui.horizontal(|ui| {
                     }
                     self.nav_item(ui, s);
                 }
+                self.update_panel(ui);
                 if !std::mem::replace(&mut self.update_asked, true) && (!self.demo || std::env::var("SSHTUP_DEMO_UPDATE").is_ok()) {
                     self.updates.start(ui.ctx());
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     self.nav_item(ui, Screen::Settings);
-                    self.update_panel(ui);
                 });
             });
     }
