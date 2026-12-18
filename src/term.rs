@@ -53,6 +53,8 @@ pub struct Shared {
     pub answered_at: Mutex<Option<Instant>>,
     /// When the host first showed real output after a typed or saved password (a sign the login worked).
     pub login_seen: Mutex<Option<Instant>>,
+    /// A password prompt of a program inside the session (sudo, su) is waiting and a saved password could answer it.
+    pub offer: AtomicBool,
     pub alive: AtomicBool,
     pub bytes: AtomicUsize,
     pub bell: AtomicU64,
@@ -170,6 +172,7 @@ impl PtySession {
             prompt: Mutex::new(None),
             answered_at: Mutex::new(None),
             login_seen: Mutex::new(None),
+            offer: AtomicBool::new(false),
         });
 
         // Session log: everything the program printed, saved for the Logs screen.
@@ -275,6 +278,7 @@ impl PtySession {
                             match kind {
                                 Some(is_pp) => {
                                     let saved = if is_pp { passphrase.clone() } else { password.clone() };
+                                    let saved_offer = !is_pp && password.is_some();
                                     let done = if is_pp { &mut auto_pp } else { &mut auto_pw };
                                     let pending = shared.prompt.lock().map(|p| p.is_some()).unwrap_or(false);
                                     if !denied && login_guess.map(|g| g.elapsed() > Duration::from_secs(1)).unwrap_or(false) {
@@ -291,6 +295,10 @@ impl PtySession {
                                         *shared.login_seen.lock().unwrap() = None;
                                         seen[is_pp as usize] += 1;
                                         tail.clear();
+                                    } else if !is_pp && authed && saved_offer {
+                                        // a prompt from inside the session: offer the saved password, never send it unasked
+                                        shared.offer.store(true, Ordering::Relaxed);
+                                        tail.clear();
                                     } else if is_ssh && !authed && !pending {
                                         // nothing saved, or the answer was refused: the window asks the person
                                         let wrong = seen[is_pp as usize] > 0 || denied;
@@ -302,6 +310,8 @@ impl PtySession {
                                     }
                                 }
                                 None => {
+                                    // any other output means the prompt was answered or given up
+                                    shared.offer.store(false, Ordering::Relaxed);
                                     let pending = shared.prompt.lock().map(|p| p.is_some()).unwrap_or(false);
                                     let answered = *shared.answered_at.lock().unwrap();
                                     if denied {
@@ -433,6 +443,18 @@ impl PtySession {
         *self.shared.login_seen.lock().unwrap() = None;
         *self.shared.prompt.lock().unwrap() = None;
         self.write(format!("{}\r", text).as_bytes());
+    }
+
+    /// Answers a sudo-style prompt with the saved password; true when there was one to send.
+    pub fn send_offer(&self) -> bool {
+        self.shared.offer.store(false, Ordering::Relaxed);
+        match &self.spec.password {
+            Some(pw) => {
+                self.write(format!("{}\r", pw).as_bytes());
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn auth_prompt(&self) -> Option<AuthPrompt> {
@@ -1409,6 +1431,21 @@ mod auth_tests {
         std::thread::sleep(Duration::from_millis(6500));
         assert!(s.parser.lock().unwrap().screen().contents().contains("[sudo] password"), "the sudo prompt did arrive");
         assert!(s.auth_prompt().is_none(), "a prompt from inside the session is not the login");
+    }
+
+    #[test]
+    fn a_sudo_prompt_with_a_saved_password_is_offered_not_sent() {
+        let script = "printf \"me@host's password: \"; read -r a; sleep 3.4; echo Welcome; sleep 1.4; printf '[sudo] password for me: '; read -r c; echo got:$c; sleep 1";
+        let mut sp = spec(script);
+        sp.password = Some("saved".into());
+        let s = PtySession::spawn(sp, egui::Context::default(), 24, 80).unwrap();
+        std::thread::sleep(Duration::from_millis(6500));
+        assert!(s.shared.offer.load(Ordering::Relaxed), "offered");
+        assert!(!s.parser.lock().unwrap().screen().contents().contains("got:"), "nothing was sent unasked");
+        assert!(s.send_offer());
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(s.parser.lock().unwrap().screen().contents().contains("got:saved"));
+        assert!(!s.shared.offer.load(Ordering::Relaxed));
     }
 
     fn wait_long(s: &PtySession, tries: u32) -> Option<AuthPrompt> {

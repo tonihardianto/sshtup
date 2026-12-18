@@ -298,6 +298,7 @@ mod tests {
             prompt: Mutex::new(None),
             answered_at: Mutex::new(None),
             login_seen: Mutex::new(None),
+            offer: std::sync::atomic::AtomicBool::new(false),
             alive: AtomicBool::new(true),
             bytes: std::sync::atomic::AtomicUsize::new(0),
             bell: std::sync::atomic::AtomicU64::new(0),
