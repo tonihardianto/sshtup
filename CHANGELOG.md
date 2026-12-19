@@ -5,6 +5,19 @@ All notable changes to SSHTUP. Versions are the tags of the
 
 ## Unreleased
 
+## 0.9.2
+
+- The update card in the sidebar sits right above Settings, with a divider line between them, and it shows on the SSHTUP Legacy Dark scheme.
+
+## 0.9.1
+
+- **Saved-password menu, like Termius:** at a sudo-style password prompt, the saved password is offered in a menu under the cursor that lists the host and its identities. It uses the same list as autocomplete: arrow keys to move, Enter to pick, Esc to close.
+
+## 0.9.0
+
+- **Saved password at sudo-style prompts:** when a terminal asks for a password and the host has one saved, a menu under the cursor offers it.
+- **Update panel** in the sidebar: when a newer version exists it shows the version and a button (**Download and install**, **Download**, or **Restart now**), using the same updater as Settings > About. SSHTUP now checks for a new version once when it starts, with a plain request to GitHub and nothing else sent.
+
 ## 0.8.0
 
 - **SFTP opens in two panes.** This computer is on the left from the start and the hosts to pick from are on the right; click a host (a blue **Connect** shows on hover) to browse it there. The Actions menu has icons.
