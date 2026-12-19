@@ -9,7 +9,9 @@ sync server you host yourself.
 - SFTP browser with two panes, host to host transfers and path autocomplete
 - Monitor screen: CPU, memory and disk of your Linux hosts over SSH, with nothing installed on them
 - AI assistant beside the terminal, with the provider of your choice (OpenAI-compatible or Anthropic API, your own key); by default suggested commands are typed in only when you press Insert; optional per-host Ask and DWYOR modes can run commands for you (never with sudo, destructive ones always need your click)
-- Command history and autocomplete
+- Command history and autocomplete, and a saved-password menu at sudo-style password prompts (arrow keys, Enter, Esc)
+- Color schemes for the whole app (Nord, Dracula, Solarized, Gruvbox, Catppuccin, Tokyo Night, SSHTUP Legacy Dark and more)
+- Updates from inside the app: a card in the sidebar tells you when a newer version exists
 - Optional master password: the vault, logs and history are encrypted (Argon2id + XChaCha20-Poly1305)
 - **Sync** between your devices through your own server, end-to-end encrypted: the server only stores sealed data
 - **Teams**: share a host or a whole group with other people on the same server
@@ -59,6 +61,15 @@ SSHTUP runs the system `ssh`, `sftp` and `ssh-keygen`, so install the OpenSSH cl
 - **Any distribution:** unpack `sshtup-linux-x86_64.tar.gz` and run `sshtup`
 
 The packages are built on a recent Ubuntu; older distributions may lack a newer system library.
+
+### Updates
+
+SSHTUP asks GitHub once when it starts whether a newer release exists (a plain request, nothing else is sent).
+If there is one, a card above **Settings** shows the version. **Download and install** downloads the release,
+checks its signature against the project's key (`src/update_key.pub`), replaces the app and restarts it.
+It works for the macOS `.app` (installed somewhere you can write, such as Applications) and the Linux AppImage;
+other installs get a link to the release page. You can also check by hand in Settings → About.
+See [RELEASING.md](RELEASING.md) for how releases are signed.
 
 ### Sync server
 
